@@ -198,7 +198,7 @@ These are the exact values the component registers. Use these strings verbatim i
 | **Swing modes** | `off`, `both`, `vertical`, `horizontal` |
 | **Vertical swing select** | `swing`, `auto`, `up`, `up_center`, `center`, `down_center`, `down` |
 | **Horizontal swing select** | `auto`, `left`, `left_center`, `center`, `right_center`, `right` |
-| **Target temperature** | 16 – 30 °C in steps of 0.5 °C |
+| **Target temperature** | 16 – 30 °C in steps of 0.5 °C. With `heat_8_15_switch`: 8 – 15 °C in Heat (8/15 °C heating, fan forced to `5`), 15.5 °C becomes 15 °C |
 
 Fan modes and presets are *custom* values, so in a lambda they come back as a `StringRef`:
 
