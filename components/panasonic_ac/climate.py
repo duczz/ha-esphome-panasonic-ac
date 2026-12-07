@@ -44,6 +44,7 @@ CONF_NANOEX_SWITCH = "nanoex_switch"
 CONF_ECO_SWITCH = "eco_switch"
 CONF_ECONAVI_SWITCH = "econavi_switch"
 CONF_MILD_DRY_SWITCH = "mild_dry_switch"
+CONF_HEAT_8_15_SWITCH = "heat_8_15_switch"
 CONF_CURRENT_POWER_CONSUMPTION = "current_power_consumption"
 CONF_INSIDE_TEMPERATURE = "inside_temperature"
 CONF_DEFROST_SENSOR = "defrost_sensor"
@@ -96,6 +97,7 @@ PANASONIC_CNT_SCHEMA = {
     cv.Optional(CONF_ECO_SWITCH): SWITCH_SCHEMA,
     cv.Optional(CONF_ECONAVI_SWITCH): SWITCH_SCHEMA,
     cv.Optional(CONF_MILD_DRY_SWITCH): SWITCH_SCHEMA,
+    cv.Optional(CONF_HEAT_8_15_SWITCH): SWITCH_SCHEMA,
     cv.Optional(CONF_CURRENT_TEMPERATURE_SENSOR): cv.use_id(sensor.Sensor),
     cv.Optional(CONF_CURRENT_POWER_CONSUMPTION): sensor.sensor_schema(
         unit_of_measurement=UNIT_WATT,
@@ -145,7 +147,7 @@ async def to_code(config):
     if CONF_OUTSIDE_TEMPERATURE_OFFSET in config:
         cg.add(var.set_outside_temperature_offset(config[CONF_OUTSIDE_TEMPERATURE_OFFSET]))
 
-    for s in [CONF_ECO_SWITCH, CONF_NANOEX_SWITCH, CONF_MILD_DRY_SWITCH, CONF_ECONAVI_SWITCH]:
+    for s in [CONF_ECO_SWITCH, CONF_NANOEX_SWITCH, CONF_MILD_DRY_SWITCH, CONF_ECONAVI_SWITCH, CONF_HEAT_8_15_SWITCH]:
         if s in config:
             conf = config[s]
             a_switch = await switch.new_switch(conf)
