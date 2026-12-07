@@ -30,3 +30,10 @@ This hardware installation guide assumes you already have a Panasonic CZ-TACG1 i
 ![wifi adapter](images/cztacg1/cncnt.jpg)
 
 Reconnect the AC mains supply. You can now connect this ESP to Home Assistant and control it from there.
+
+> **ESP32-C3 not showing up on Wi-Fi?** [@mtm-scorpion reported](https://github.com/duczz/ha-esphome-panasonic-ac/issues/2#issuecomment-7443298757) that an ESP32-C3 SuperMini powered from CN-CNT did not connect with the default transmit power, although it worked on USB. Lowering it fixed the problem for them:
+>
+> ```yaml
+> wifi:
+>   output_power: 8.5dB
+> ```

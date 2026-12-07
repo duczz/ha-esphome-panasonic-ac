@@ -98,6 +98,15 @@ This library works with both the **CN-CNT** port and the **CN-WLAN** port. CN-WL
 
 Works on the ESP8266 but **ESP32 is preferred** for the multiple hardware serial ports.
 
+### Reported working models
+
+| Indoor unit | Outdoor unit | Port / `type` | Source |
+| ----------- | ------------ | ------------- | ------ |
+| CS-E12QKEW  | multi-split  | CN-CNT / `cnt` | Maintainer |
+| CS-Z35CKEW  | CU-Z35CKE    | CN-CNT / `cnt` | [@mtm-scorpion in #2](https://github.com/duczz/ha-esphome-panasonic-ac/issues/2#issuecomment-7443298757) |
+
+This list is not exhaustive. If your model works (or doesn't), please open an issue.
+
 ---
 
 ## 📦 Requirements
