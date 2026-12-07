@@ -4,7 +4,7 @@
 
 ### ✨ New Features
 
-- **`heat_8_15_switch` (CNT)** — Optional switch for 8/15 °C heating (frost protection). On the CN-CNT bus this is not a separate flag: the AC runs it as Heat + fan 5 + a setpoint of 8–15 °C, and with any other fan speed it silently keeps 16 °C. Turning the switch on sends Heat, fan 5 and 15 °C (a setpoint already below 16 °C is kept), turning it off sends 16 °C and fan Automatic. With the switch configured the thermostat minimum is 8 °C: a setpoint below 16 °C in Heat enters 8/15, in other modes it is raised to 16 °C. The switch also follows 8/15 set with the IR remote. Without `heat_8_15_switch` nothing changes. Verified on a Panasonic CS-NZ25YKE-1: the unit's 8/15 LED follows the switch in both directions.
+- **`heat_8_15_switch` (CNT)** — Optional switch for 8/15 °C heating (frost protection). On the CN-CNT bus this is not a separate flag: the AC runs it as Heat + fan 5 + a setpoint of 8–15 °C, and with any other fan speed it silently keeps 16 °C. Turning the switch on sends Heat, fan 5 and 15 °C (a setpoint already below 16 °C is kept, 15.5 °C becomes 15 °C), turning it off sends 16 °C and fan Automatic. With the switch configured the thermostat minimum is 8 °C: a setpoint below 16 °C in Heat enters 8/15, in other modes it is raised to 16 °C. The switch also follows 8/15 set with the IR remote. Without `heat_8_15_switch` nothing changes. Verified on a Panasonic CS-NZ25YKE-1: the unit's 8/15 LED follows the switch in both directions.
 
 ## [2.6.5] – 2026-11-25
 

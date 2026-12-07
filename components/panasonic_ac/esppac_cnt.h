@@ -24,7 +24,7 @@ static const size_t MAX_STALE_STATES = 8;          // Upper limit for stale_stat
 // speed it silently keeps 16 °C. Values are raw protocol units (0.5 °C).
 static const uint8_t HEAT_8_15_MIN_TEMPERATURE = 8;
 static const uint8_t HEAT_8_15_LIMIT_RAW = 32;    // 16 °C, the normal minimum
-static const uint8_t HEAT_8_15_DEFAULT_RAW = 30;  // 15 °C, used when the switch is turned on from a normal setpoint
+static const uint8_t HEAT_8_15_DEFAULT_RAW = 30;  // 15 °C, the 8/15 maximum, also used when the switch is turned on
 static const uint8_t FAN_5 = 0x70;
 static const uint8_t FAN_AUTO = 0xA0;
 

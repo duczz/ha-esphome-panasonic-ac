@@ -401,6 +401,8 @@ void PanasonicACCNT::apply_heat_8_15_rules_(bool was_heat_8_15, bool fan_request
   }
 
   if (this->cmd[1] < HEAT_8_15_LIMIT_RAW) {
+    // 8/15 runs from 8 to 15 °C in half degrees (manual), so 15.5 -> 15
+    this->cmd[1] = std::max<uint8_t>(HEAT_8_15_MIN_TEMPERATURE * 2, std::min(this->cmd[1], HEAT_8_15_DEFAULT_RAW));
     this->cmd[3] = FAN_5;
     this->cmd[5] = this->cmd[5] & 0xD0;  // Presets override the fan, clear them
   } else if (was_heat_8_15 && !fan_requested) {

@@ -164,7 +164,7 @@ Alternatively, add `refresh: always` to the `external_components` entry (on the 
 | `eco_switch` | Switch | CNT only | Toggle energy-saving mode (simple power reduction) |
 | `econavi_switch` | Switch | CNT only | Toggle Econavi (sensor-based activity detection that auto-adjusts power) |
 | `mild_dry_switch` | Switch | CNT only | Toggle mild dry cooling (reduced dehumidification) |
-| `heat_8_15_switch` | Switch | CNT only | Toggle 8/15 °C heating (frost protection). The AC runs it as Heat + fan 5 + a setpoint below 16 °C. On: Heat, fan 5, 15 °C (keeps a setpoint already below 16 °C). Off: 16 °C, fan Automatic. Also lowers the thermostat minimum to 8 °C; a setpoint below 16 °C in Heat enters 8/15, in other modes it is raised to 16 °C |
+| `heat_8_15_switch` | Switch | CNT only | Toggle 8/15 °C heating (frost protection). The AC runs it as Heat + fan 5 + a setpoint below 16 °C. On: Heat, fan 5, 15 °C (keeps a setpoint already below 16 °C). Off: 16 °C, fan Automatic. Also lowers the thermostat minimum to 8 °C; a setpoint below 16 °C in Heat enters 8/15 (8–15 °C in half degrees, 15.5 °C becomes 15 °C), in other modes it is raised to 16 °C |
 | `current_power_consumption` | Sensor | CNT only | Estimated power consumption in watts |
 | `defrost_sensor` | Binary Sensor | CNT + WLAN | Reports `on` when the AC is in defrost mode |
 | `current_temperature_offset` | int | CNT + WLAN | Fixed offset for inside temperature (-15 to +15) |
