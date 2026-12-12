@@ -159,6 +159,13 @@ void PanasonicAC::update_mild_dry(bool mild_dry) {
   }
 }
 
+void PanasonicAC::update_heat_8_15(bool heat_8_15) {
+  if (this->heat_8_15_switch_ != nullptr) {
+    this->heat_8_15_state_ = heat_8_15;
+    this->heat_8_15_switch_->publish_state(this->heat_8_15_state_);
+  }
+}
+
 climate::ClimateAction PanasonicAC::determine_action() {
   if (this->mode == climate::CLIMATE_MODE_OFF) {
     return climate::CLIMATE_ACTION_OFF;
@@ -339,6 +346,15 @@ void PanasonicAC::set_mild_dry_switch(switch_::Switch *mild_dry_switch) {
     if (state == this->mild_dry_state_)
       return;
     this->on_mild_dry_change(state);
+  });
+}
+
+void PanasonicAC::set_heat_8_15_switch(switch_::Switch *heat_8_15_switch) {
+  this->heat_8_15_switch_ = heat_8_15_switch;
+  this->heat_8_15_switch_->add_on_state_callback([this](bool state) {
+    if (state == this->heat_8_15_state_)
+      return;
+    this->on_heat_8_15_change(state);
   });
 }
 

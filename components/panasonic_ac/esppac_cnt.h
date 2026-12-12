@@ -43,8 +43,7 @@ class PanasonicACCNT : public PanasonicAC {
   void on_eco_change(bool eco) override;
   void on_econavi_change(bool eco) override;
   void on_mild_dry_change(bool mild_dry) override;
-
-  void set_heat_8_15_switch(switch_::Switch *heat_8_15_switch);
+  void on_heat_8_15_change(bool heat_8_15) override;
 
   void set_command_retries(uint8_t command_retries) { this->command_retries_ = command_retries; }
 
@@ -58,12 +57,9 @@ class PanasonicACCNT : public PanasonicAC {
  protected:
   ACState state_ = ACState::Initializing;  // Stores the internal state of the AC, used during initialization
 
-  switch_::Switch *heat_8_15_switch_ = nullptr;  // Opt-in: also lowers the minimum setpoint to 8 °C (Heat only)
-  bool heat_8_15_state_ = false;                 // Stores the state of 8/15 °C heating to prevent duplicate packets
-
   climate::ClimateTraits traits() override;
-  void on_heat_8_15_change(bool state);
-  void apply_heat_8_15_rules_(bool was_heat_8_15, bool fan_requested);
+  uint8_t target_to_raw_(float target) const;
+  void apply_heat_8_15_rules_(bool heat_8_15, bool was_heat_8_15, bool fan_requested);
 
   // uint8_t data[10];
   std::vector<uint8_t> data = std::vector<uint8_t>(10);  // Stores the data received from the AC
