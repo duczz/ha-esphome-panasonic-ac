@@ -173,6 +173,7 @@ Alternatively, add `refresh: always` to the `external_components` entry (on the 
 | `eco_switch` | Switch | CNT only | Toggle energy-saving mode (simple power reduction) |
 | `econavi_switch` | Switch | CNT only | Toggle Econavi (sensor-based activity detection that auto-adjusts power) |
 | `mild_dry_switch` | Switch | CNT only | Toggle mild dry cooling (reduced dehumidification) |
+| `heat_8_15_switch` | Switch | CNT only | Toggle 8/15 °C heating (frost protection). The AC runs it as Heat + fan 5 + a setpoint below 16 °C. On: Heat, fan 5, 15 °C (keeps a setpoint already below 16 °C). Off: 16 °C, fan Automatic. Also lowers the thermostat minimum to 8 °C; a setpoint below 16 °C in Heat enters 8/15 (8–15 °C in half degrees, 15.5 °C becomes 15 °C), in other modes it is raised to 16 °C. While 8/15 is on, the fan runs at its maximum speed and is as loud as fan `5`, also when an automation enters 8/15 by setting e.g. 14 °C in Heat. Fan and preset changes are reverted (with a log line at `DEBUG`). With `current_temperature_offset` the setpoint shown in Home Assistant decides, so 16 °C never enters 8/15; the AC itself still only accepts 8–15 °C in 8/15 and at least 16 °C otherwise, so the shown setpoint can move to the nearest possible value. Only for units with 8/15 °C heating (check your remote or manual); on other units the AC likely stays at 16 °C while the entity shows the lower setpoint |
 | `current_power_consumption` | Sensor | CNT only | Estimated power consumption in watts |
 | `defrost_sensor` | Binary Sensor | CNT + WLAN | Reports `on` when the AC is in defrost mode |
 | `current_temperature_offset` | int | CNT + WLAN | Fixed offset for inside temperature (-15 to +15) |
@@ -206,7 +207,7 @@ These are the exact values the component registers. Use these strings verbatim i
 | **Swing modes** | `off`, `both`, `vertical`, `horizontal` |
 | **Vertical swing select** | `swing`, `auto`, `up`, `up_center`, `center`, `down_center`, `down` |
 | **Horizontal swing select** | `auto`, `left`, `left_center`, `center`, `right_center`, `right` |
-| **Target temperature** | 16 – 30 °C in steps of 0.5 °C |
+| **Target temperature** | 16 – 30 °C in steps of 0.5 °C. With `heat_8_15_switch`: 8 – 15 °C in Heat (8/15 °C heating, fan forced to `5`), 15.5 °C becomes 15 °C |
 
 Fan modes and presets are *custom* values, so in a lambda they come back as a `StringRef`:
 

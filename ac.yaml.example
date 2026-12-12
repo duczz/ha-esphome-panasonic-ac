@@ -76,6 +76,8 @@ climate:
     #   name: "Econavi"
     # mild_dry_switch:
     #   name: "Mild Dry"
+    # heat_8_15_switch:          # 8/15 °C heating (frost protection), lowers the minimum to 8 °C, only on units that have 8/15
+    #   name: "Heat 8-15"
     # current_power_consumption:
     #   id: ac_power                 # only needed for the total_daily_energy sensor below
     #   name: "Power Consumption"
