@@ -502,7 +502,7 @@ void PanasonicACWLAN::handle_packet() {
       this->rx_buffer_[3] == 0x01)  // Ping, 0x11 0x01 reported for CS-RU*YKA
   {
     ESP_LOGD(TAG, "Answering ping");
-    send_command(CMD_PING, sizeof(CMD_PING), CommandType::Response);
+    send_answer(CMD_PING, sizeof(CMD_PING));
   } else if (this->rx_buffer_[2] == 0x11 && this->rx_buffer_[3] == 0x03)  // Telemetry, sent unasked by some units
   {
     ESP_LOGV(TAG, "Ignoring telemetry packet");
@@ -524,7 +524,11 @@ void PanasonicACWLAN::handle_packet() {
     if (!this->has_valid_external_temperature_sensor()) {
       update_current_temperature((int8_t) this->rx_buffer_[62]);
     }
-    update_outside_temperature((int8_t) this->rx_buffer_[66]);  // Set current (outside) temperature
+    if (this->rx_buffer_[66] == 0x7E) {
+      ESP_LOGV(TAG, "Outside temperature not available");  // Sent by CS-Z35ZKEW while it is off
+    } else {
+      update_outside_temperature((int8_t) this->rx_buffer_[66]);  // Set current (outside) temperature
+    }
 
     StringRef horizontalSwing(determine_swing_horizontal(this->rx_buffer_[34]));
     StringRef verticalSwing(determine_swing_vertical(this->rx_buffer_[38]));
@@ -551,21 +555,17 @@ void PanasonicACWLAN::handle_packet() {
   } else if (is_type(this->rx_buffer_, 0x0A))  // Report
   {
     ESP_LOGV(TAG, "Received report");
-    send_command(CMD_REPORT_ACK, sizeof(CMD_REPORT_ACK), CommandType::Response);
+    send_answer(CMD_REPORT_ACK, sizeof(CMD_REPORT_ACK));
 
     if (this->rx_buffer_.size() < 13) {
       ESP_LOGE(TAG, "Report is too short to handle");
       return;
     }
 
-    // 0 = Header & packet type
-    // 1 = Packet length
-    // 2 = Key value pair counter
-    for (int i = 0; i < this->rx_buffer_[10]; i++) {
-      // Offset everything by header, packet length and pair counter (4 * 3)
-      // then offset by pair length (i * 4)
-      int currentIndex = (4 * 3) + (i * 4);
-
+    // Each field is [0x00 or 0x02] [key] [length] [value], the first key follows the header, packet length and pair
+    // counter. Most values are 1 byte long, some are longer (0x86 has 46 bytes on CS-Z35ZKEW).
+    int currentIndex = 12;
+    for (int i = 0; i < this->rx_buffer_[10]; i++, currentIndex += 3 + this->rx_buffer_[currentIndex + 1]) {
       if (currentIndex + 2 >= (int) this->rx_buffer_.size()) {
         ESP_LOGW(TAG, "Report pair %d out of bounds", i);
         break;
@@ -628,6 +628,8 @@ void PanasonicACWLAN::handle_packet() {
         case 0x35:
         case 0xBB:
         case 0xBE:
+        case 0x86:  // Long value, sent after the handshake
+        case 0x88:
           ESP_LOGV(TAG, "Ignoring report field 0x%02X: 0x%02X", this->rx_buffer_[currentIndex],
                    this->rx_buffer_[currentIndex + 2]);
           break;
@@ -656,7 +658,7 @@ void PanasonicACWLAN::handle_handshake_packet() {
   if (this->rx_buffer_[2] == 0x01 && this->rx_buffer_[3] == 0x01)  // Some units ping during the handshake
   {
     ESP_LOGD(TAG, "Answering ping during handshake");
-    send_command(CMD_PING, sizeof(CMD_PING), CommandType::Response);
+    send_answer(CMD_PING, sizeof(CMD_PING));
   } else if (this->rx_buffer_[2] == 0x00 && this->rx_buffer_[3] == 0x89)  // Answer for handshake 2
   {
     ESP_LOGD(TAG, "Answering handshake [2/16]");
@@ -709,13 +711,12 @@ void PanasonicACWLAN::handle_handshake_packet() {
              this->rx_buffer_[3] == 0x09)  // First unsolicited packet from AC containing rx counter
   {
     ESP_LOGD(TAG, "Received rx counter [14/16]");
-    this->receive_packet_count_ = this->rx_buffer_[1];  // Set rx packet counter
-    send_command(CMD_HANDSHAKE_14, sizeof(CMD_HANDSHAKE_14), CommandType::Response);
+    send_answer(CMD_HANDSHAKE_14, sizeof(CMD_HANDSHAKE_14));
   } else if (this->rx_buffer_[2] == 0x00 && this->rx_buffer_[3] == 0x20)  // Second unsolicited packet from AC
   {
     ESP_LOGD(TAG, "Answering handshake [15/16]");
     this->state_ = ACState::FirstPoll;  // Start delayed first poll
-    send_command(CMD_HANDSHAKE_15, sizeof(CMD_HANDSHAKE_15), CommandType::Response);
+    send_answer(CMD_HANDSHAKE_15, sizeof(CMD_HANDSHAKE_15));
   } else {
     ESP_LOGW(TAG, "Received unknown packet during initialization");
   }
@@ -773,6 +774,13 @@ void PanasonicACWLAN::send_command(const uint8_t *command, size_t commandLength,
   this->last_command_length_ = commandLength;  // Store the length of the last command we sent
 
   send_packet(packet, type);  // Actually send the constructed packet
+}
+
+// Answers the packet the AC started that is being handled. The answer carries its counter, as with the original
+// adapter, so a packet the AC sent but we did not answer does not shift the counter of the following answers.
+void PanasonicACWLAN::send_answer(const uint8_t *command, size_t commandLength) {
+  this->receive_packet_count_ = this->rx_buffer_[1];
+  send_command(command, commandLength, CommandType::Response);
 }
 
 void PanasonicACWLAN::send_packet(std::vector<uint8_t> packet, CommandType type) {

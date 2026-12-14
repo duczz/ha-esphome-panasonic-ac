@@ -2,8 +2,9 @@
 
 Covers the answers some units send instead of the ones the component was written against (0x3A header,
 0x90 packet types, query responses that are not 125 bytes long, 0x11 pings and telemetry), packets that are
-longer than 256 bytes or arrive back to back, sync packets during the handshake, the retry of a handshake that
-did not finish, and the layout of the set command.
+longer than 256 bytes or arrive back to back, report fields with long values, answers to packets after one
+that was not answered, sync packets during the handshake, the retry of a handshake that did not finish, and the
+layout of the set command.
 
 Needs a venv with ESPHome (aioesphomeapi comes with it) on Linux or macOS:
 
@@ -77,10 +78,12 @@ def frame(header, counter, t1, t2, payload):
 
 
 def data_payload(pairs, extra=0):
-    """Pair count, then each pair as [0x00 or 0x02] [key] [0x01] [value], as in CMD_POLL."""
+    """Pair count, then each pair as [0x00 or 0x02] [key] [length] [value], as in CMD_POLL. A value is a byte or a
+    list of bytes."""
     payload = [0x01, 0x01, 0x30, 0x01, len(pairs) + extra]
     for key, value in pairs:
-        payload += [0x02 if 0x20 <= key < 0x40 else 0x00, key, 0x01, value]
+        value = value if isinstance(value, list) else [value]
+        payload += [0x02 if 0x20 <= key < 0x40 else 0x00, key, len(value), *value]
     return payload
 
 
@@ -93,6 +96,10 @@ def query_payload(state, length, keys):
 
 # Answer to handshake 2 of a unit that still holds an older session, seen on a real unit
 SYNC_ANSWER = bytes([0x66, 0x08, 0x00, 0x01, 0x81, 0x76])
+
+# Report a CS-Z35ZKEW sends after the handshake: 0x86 has a 46 byte value
+LONG_FIELD = (0x86, [0x2A, 0x00, 0x00, 0x0B, 0x01, 0x01, 0x48, 0x30, 0x30, 0x30] + [0x00] * 36)
+CS_Z35ZKEW_REPORT = [LONG_FIELD, (0x88, 0x42)]
 
 
 class FakeAC:
@@ -112,6 +119,8 @@ class FakeAC:
         self.handshake_10_length = 0  # Payload length of the answer to handshake 10
         self.sync_answers = 0  # Answer that many handshake 2 packets with SYNC_ANSWER
         self.silent_until = 0  # Ignore the ESP until this time (loop time)
+        self.after_handshake_15 = []  # (t1, t2, payload) the AC sends on its own after handshake 15
+        self.report_counters = []  # Counter of every report we sent
         self.unexpected = []
         self.next_write = 0
         self.buffer = b""
@@ -126,10 +135,11 @@ class FakeAC:
     def answer(self, request, t1, t2, payload=()):
         self.send(frame(self.variant["header"], request[1], t1, t2, list(payload)))
 
-    def unsolicited(self, t1, t2, payload=(), answered=True):
+    def unsolicited(self, t1, t2, payload=(), advance=True):
+        if t2 == 0x0A:
+            self.report_counters.append(self.counter)
         self.send(frame(self.variant["header"], self.counter, t1, t2, list(payload)))
-        # Like the ESP's rx counter, ours only moves on with a packet the ESP answers
-        if answered:
+        if advance:  # Whether the next packet we start gets the next counter
             self.counter = 0x01 if self.counter == 0xFE else self.counter + 1
 
     def count(self, t1, t2):
@@ -173,8 +183,11 @@ class FakeAC:
             self.handshake_13 = False  # A new handshake
         elif kind == (0x01, 0x89):  # Handshake 14
             self.unsolicited(0x00, 0x20)
-        elif kind in ((0x00, 0xA0), (0x10, 0x8A), (0x01, 0x81)):
-            pass  # Handshake 15, report ack and ping answer
+        elif kind == (0x00, 0xA0):  # Handshake 15
+            for packet in self.after_handshake_15:
+                self.unsolicited(*packet)
+        elif kind in ((0x10, 0x8A), (0x01, 0x81)):
+            pass  # Report ack and ping answer
         elif kind == (0x10, 0x09):  # Poll
             self.answer(
                 p,
@@ -290,7 +303,7 @@ async def variant_unit(d):
     await asyncio.sleep(0.3)
     assert d.ac.count(0x01, 0x81) == 2
 
-    d.ac.unsolicited(0x11, 0x03, [0x3C, 0x01] + [0x00] * 160, answered=False)  # Telemetry, ignored
+    d.ac.unsolicited(0x11, 0x03, [0x3C, 0x01] + [0x00] * 160, advance=False)  # Telemetry, ignored
     await asyncio.sleep(0.3)
     assert d.count("Ignoring telemetry") == 1
 
@@ -323,6 +336,28 @@ async def sync_during_handshake(d):
     assert_start_state(d)
 
 
+def report_ack_counters(d):
+    return [p[1] for p in d.ac.received if p[2] == 0x10 and p[3] == 0x8A]
+
+
+async def cs_z35zkew_boot(d):
+    # The unknown 00 4C is not answered, the report after it must still be acknowledged with its own counter
+    assert d.count("Received unknown packet") == 1
+    assert d.count("Report has unknown field") == 0
+    assert report_ack_counters(d) == d.ac.report_counters
+    assert d.count("Outside temperature not available") == 1
+    assert d.count("out of range") == 0
+    assert d.count("initialized") == 1
+    assert d.climate.target_temperature == 22
+
+    # A field after a long one is read from the right place
+    d.ac.unsolicited(0x10, 0x0A, data_payload([LONG_FIELD, (0x31, 50)]))
+    await asyncio.sleep(0.4)
+    assert d.climate.target_temperature == 25
+    assert d.count("Report has unknown field") == 0
+    assert report_ack_counters(d) == d.ac.report_counters
+
+
 async def handshake_retry(d):
     assert d.count("Handshake did not finish, starting over") == 1
     assert_start_state(d)
@@ -343,6 +378,16 @@ TESTS = [
     # 297 bytes in total, as on a real unit
     (long_handshake_answer, lambda: configured(FakeAC(STANDARD), handshake_10_length=290), {}),
     (sync_during_handshake, lambda: configured(FakeAC(STANDARD), sync_answers=3), {"allowed": ("Resending",)}),
+    (
+        cs_z35zkew_boot,
+        lambda: configured(
+            FakeAC(STANDARD),
+            handshake_10_length=290,
+            after_handshake_15=[(0x00, 0x4C), (0x10, 0x0A, data_payload(CS_Z35ZKEW_REPORT))],
+            state={**START, 0xBE: 0x7E},
+        ),
+        {"allowed": ("unknown",)},
+    ),
     # Silent until after the first handshake gave up, about 20 s after the start
     (
         handshake_retry,

@@ -65,6 +65,7 @@ class PanasonicACWLAN : public PanasonicAC {
 
   void send_set_command();
   void send_command(const uint8_t *command, size_t commandLength, CommandType type = CommandType::Normal);
+  void send_answer(const uint8_t *command, size_t commandLength);
   void send_packet(std::vector<uint8_t> packet, CommandType type = CommandType::Normal);
 
   void handle_resend();
