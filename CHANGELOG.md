@@ -27,6 +27,7 @@
 
 - **CN-WLAN Log Messages** — Dropped packets log their header byte, query responses their type and length, unknown report fields their key and value. Report fields that are polled but not decoded yet (`0x21`, `0x32`, `0x34`, `0x35`, `0xBB`, `0xBE`) are logged at `VERBOSE` instead of as a warning.
 - **CN-WLAN Resend Guard** — `handle_resend()` only resends if a command was sent before.
+- **CN-WLAN: Packets Without a Known Answer** — `00 4A` and `00 4C`, which a CS-Z35ZKEW sends after every command and after the handshake, are logged at `DEBUG` instead of as unknown packets. `Correcting shifted rx counter` is logged at `DEBUG` too: it is expected after such a packet, and answers carry the AC's counter now.
 
 ## [2.6.5] – 2026-11-25
 

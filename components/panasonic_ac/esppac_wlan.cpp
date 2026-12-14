@@ -318,7 +318,8 @@ bool PanasonicACWLAN::verify_packet() {
   {
     if (this->rx_buffer_[1] != this->receive_packet_count_)  // Check receive packet counter
     {
-      ESP_LOGW(TAG, "Correcting shifted rx counter");
+      // Normal after a packet we did not answer, answers carry the counter of the packet they answer anyway
+      ESP_LOGD(TAG, "Correcting shifted rx counter");
       this->receive_packet_count_ = this->rx_buffer_[1];
     }
   }
@@ -506,6 +507,10 @@ void PanasonicACWLAN::handle_packet() {
   } else if (this->rx_buffer_[2] == 0x11 && this->rx_buffer_[3] == 0x03)  // Telemetry, sent unasked by some units
   {
     ESP_LOGV(TAG, "Ignoring telemetry packet");
+  } else if (this->rx_buffer_[2] == 0x00 && (this->rx_buffer_[3] == 0x4A || this->rx_buffer_[3] == 0x4C)) {
+    // Sent by a CS-Z35ZKEW after the handshake (4C) and after every command (4A), and once more when not answered.
+    // The answer is not known, without one the unit carries on.
+    ESP_LOGD(TAG, "Not answering %02X %02X", this->rx_buffer_[2], this->rx_buffer_[3]);
   } else if (is_type(this->rx_buffer_, 0x89) || is_type(this->rx_buffer_, 0xC9))  // Received query response
   {
     ESP_LOGD(TAG, "Received query response (%02X %02X, %u bytes)", this->rx_buffer_[2], this->rx_buffer_[3],

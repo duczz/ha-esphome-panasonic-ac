@@ -120,6 +120,7 @@ class FakeAC:
         self.sync_answers = 0  # Answer that many handshake 2 packets with SYNC_ANSWER
         self.silent_until = 0  # Ignore the ESP until this time (loop time)
         self.after_handshake_15 = []  # (t1, t2, payload) the AC sends on its own after handshake 15
+        self.after_command = []  # (t1, t2, payload) the AC sends on its own after acknowledging a command
         self.report_counters = []  # Counter of every report we sent
         self.unexpected = []
         self.next_write = 0
@@ -200,6 +201,8 @@ class FakeAC:
             self.sets.append(p)
             self.state.update(pairs)
             self.answer(p, self.variant["type"], 0x88)
+            for packet in self.after_command:
+                self.unsolicited(*packet)
             self.unsolicited(self.variant["type"], 0x0A, data_payload(pairs))
         else:
             self.unexpected.append(p)
@@ -341,8 +344,8 @@ def report_ack_counters(d):
 
 
 async def cs_z35zkew_boot(d):
-    # The unknown 00 4C is not answered, the report after it must still be acknowledged with its own counter
-    assert d.count("Received unknown packet") == 1
+    # 00 4C is not answered, the report after it must still be acknowledged with its own counter
+    assert d.count("Not answering 00 4C") == 1
     assert d.count("Report has unknown field") == 0
     assert report_ack_counters(d) == d.ac.report_counters
     assert d.count("Outside temperature not available") == 1
@@ -355,6 +358,13 @@ async def cs_z35zkew_boot(d):
     await asyncio.sleep(0.4)
     assert d.climate.target_temperature == 25
     assert d.count("Report has unknown field") == 0
+    assert report_ack_counters(d) == d.ac.report_counters
+
+    # 00 4A after a command, then the report
+    d.client.climate_command(d.keys["AC"], custom_fan_mode="4")
+    await asyncio.sleep(0.6)
+    assert d.count("Not answering 00 4A") == 1
+    assert d.climate.custom_fan_mode == "4"
     assert report_ack_counters(d) == d.ac.report_counters
 
 
@@ -384,9 +394,10 @@ TESTS = [
             FakeAC(STANDARD),
             handshake_10_length=290,
             after_handshake_15=[(0x00, 0x4C), (0x10, 0x0A, data_payload(CS_Z35ZKEW_REPORT))],
+            after_command=[(0x00, 0x4A)],
             state={**START, 0xBE: 0x7E},
         ),
-        {"allowed": ("unknown",)},
+        {"allowed": ("Correcting shifted",)},
     ),
     # Silent until after the first handshake gave up, about 20 s after the start
     (
