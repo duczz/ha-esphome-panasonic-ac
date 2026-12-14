@@ -708,15 +708,18 @@ void PanasonicACWLAN::send_set_command() {
   packet[8] = 0x30;  // Key value pair counter header
   packet[9] = 0x01;
   packet[10] = this->set_queue_index_;  // Key value pair counter
-  packet[11] = 0x00;
 
   for (int i = 0; i < this->set_queue_index_; i++) {
+    // The byte before each key. CMD_POLL, taken from the original adapter, has 0x02 before the target temperature
+    // (0x31), so it is sent with 0x02 here too. The other keys keep 0x00 as before, although CMD_POLL also has 0x02
+    // before nanoeX and the preset keys (0x33 to 0x35). For the first key this is packet[11], for the others the
+    // last byte of the pair before.
+    packet[11 + (i * 4)] = this->set_queue_[i][0] == 0x31 ? 0x02 : 0x00;
     packet[12 + (i * 4) + 0] = this->set_queue_[i][0];  // Key
     packet[12 + (i * 4) + 1] = 0x01;                    // Unknown, always 0x01
     packet[12 + (i * 4) + 2] = this->set_queue_[i][1];  // Value
-    packet[12 + (i * 4) + 3] =
-        0x00;  // Unknown, either 0x00 or 0x01 or 0x02; overwritten by checksum on last key value pair
   }
+  // The last byte, after the last value, is the checksum
 
   send_packet(packet, CommandType::Normal);
   this->set_queue_index_ = 0;

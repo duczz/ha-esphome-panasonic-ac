@@ -2,7 +2,7 @@
 
 Covers the answers some units send instead of the ones the component was written against (0x3A header,
 0x90 packet types, query responses that are not 125 bytes long, 0x11 pings and telemetry, the Etherea
-handshake failure).
+handshake failure) and the layout of the set command.
 
 Needs a venv with ESPHome (aioesphomeapi comes with it) on Linux or macOS:
 
@@ -241,16 +241,24 @@ def assert_start_state(d):
     assert d.states[d.keys["Outside"]].state == 7
 
 
+def pair_prefixes(packet):
+    """The byte before each key of a set command."""
+    return {packet[12 + 4 * i]: packet[11 + 4 * i] for i in range(packet[10])}
+
+
 async def set_and_report(d):
     d.client.climate_command(d.keys["AC"], target_temperature=24)
     await asyncio.sleep(0.6)
     assert len(d.ac.sets) == 1
+    # The original adapter sends 0x02 before the target temperature key, see CMD_POLL
+    assert pair_prefixes(d.ac.sets[0]) == {0x31: 0x02}
     assert d.ac.count(0x10, 0x8A) == 1  # Report acknowledged
     assert d.climate.target_temperature == 24
 
     d.client.climate_command(d.keys["AC"], mode=ClimateMode.COOL, target_temperature=23)
     await asyncio.sleep(0.6)
     assert len(d.ac.sets) == 2
+    assert pair_prefixes(d.ac.sets[1]) == {0xB0: 0x00, 0x80: 0x00, 0x31: 0x02}
     assert d.ac.count(0x10, 0x8A) == 2
     assert d.climate.mode == ClimateMode.COOL
     assert d.climate.target_temperature == 23

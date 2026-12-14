@@ -14,6 +14,10 @@
 
   Every packet still has to pass the checksum. **Affected:** CN-WLAN units that send these answers, nothing changes for the others. Checked against a simulated AC (`tests/test_wlan_variants.py`), not yet on real hardware.
 
+### 🐛 Bug Fixes
+
+- **CN-WLAN: Byte Before the Target Temperature** — Set commands now send `0x02` instead of `0x00` in the byte before the target temperature key (`0x31`), as the original adapter does in its poll command. bl0ckstat/esphome-panasonic-ac did this only when the temperature was the first value of the command; here it applies at any position, e.g. also when mode and temperature are changed together. **Affected:** all CN-WLAN setups, this is the one change in what is sent to the AC. Not yet tested on real hardware.
+
 ### 🔧 Code Quality
 
 - **CN-WLAN Log Messages** — Dropped packets log their header byte, query responses their type and length, unknown report fields their key and value. Report fields that are polled but not decoded yet (`0x21`, `0x32`, `0x34`, `0x35`, `0xBB`, `0xBE`) are logged at `VERBOSE` instead of as a warning.
