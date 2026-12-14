@@ -247,7 +247,7 @@ bool PanasonicACWLAN::verify_packet() {
     return false;
   }
 
-  if (this->rx_buffer_[0] == 0x66)  // Sync packets are the only packet not starting with 0x5A
+  if (this->rx_buffer_[0] == 0x66)  // Sync packets are the only packet not starting with 0x5A or 0x3A
   {
     ESP_LOGI(TAG, "Received sync packet, triggering initialization");
     this->init_time_ -= INIT_TIMEOUT;  // Set init time back to trigger a initialization now
@@ -255,9 +255,9 @@ bool PanasonicACWLAN::verify_packet() {
     return false;
   }
 
-  if (this->rx_buffer_[0] != HEADER)  // Check if header matches
+  if (this->rx_buffer_[0] != HEADER && this->rx_buffer_[0] != HEADER_ALT)  // Check if header matches
   {
-    ESP_LOGW(TAG, "Dropping invalid packet (header)");
+    ESP_LOGW(TAG, "Dropping invalid packet (header 0x%02X)", this->rx_buffer_[0]);
     this->rx_buffer_.clear();  // Reset buffer
     return false;
   }
@@ -416,22 +416,61 @@ static constexpr bool determine_nanoex(uint8_t nanoex) {
 }
 
 /*
+ * Packet checks
+ */
+
+// Packet type 0x10 <type>. Some units set the highest bit in their answers, 0x90 <type> (reported for CS-RU*YKA).
+static bool is_type(const std::vector<uint8_t> &packet, uint8_t type) {
+  return (packet[2] & 0x7F) == 0x10 && packet[3] == type;
+}
+
+// The fields read from a query response as {offset of the key, key}, the value follows 2 bytes after the key. The AC
+// answers with the keys in the order of CMD_POLL, 4 bytes each, which is what makes the offsets fixed.
+static const uint8_t QUERY_RESPONSE_FIELDS[][2]{{12, 0x80}, {16, 0xB0}, {20, 0x31}, {24, 0xA0},
+                                                {28, 0xA1}, {32, 0xA5}, {36, 0xA4}, {40, 0xB2},
+                                                {48, 0x33}, {60, 0xBB}, {64, 0xBE}};
+
+static bool is_usable_query_response(const std::vector<uint8_t> &packet) {
+  if (packet.size() == QUERY_RESPONSE_LENGTH)
+    return true;
+
+  // Some units answer with a longer response (140 bytes reported for CS-RU*YKA), the last field (0x86) has a longer
+  // value. Use it if every field we read is where we read it from.
+  if (packet.size() < QUERY_RESPONSE_MIN_LENGTH) {
+    ESP_LOGW(TAG, "Received invalid query response (%u bytes)", (unsigned) packet.size());
+    return false;
+  }
+
+  for (const auto &field : QUERY_RESPONSE_FIELDS) {
+    if (packet[field[0]] != field[1]) {
+      ESP_LOGW(TAG, "Ignoring query response, field 0x%02X is not at offset %u", field[1], field[0]);
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/*
  * Packet handling
  */
 
 void PanasonicACWLAN::handle_packet() {
-  if (this->rx_buffer_[2] == 0x01 && this->rx_buffer_[3] == 0x01)  // Ping
+  if ((this->rx_buffer_[2] == 0x01 || this->rx_buffer_[2] == 0x11) &&
+      this->rx_buffer_[3] == 0x01)  // Ping, 0x11 0x01 reported for CS-RU*YKA
   {
     ESP_LOGD(TAG, "Answering ping");
     send_command(CMD_PING, sizeof(CMD_PING), CommandType::Response);
-  } else if (this->rx_buffer_[2] == 0x10 && this->rx_buffer_[3] == 0x89)  // Received query response
+  } else if (this->rx_buffer_[2] == 0x11 && this->rx_buffer_[3] == 0x03)  // Telemetry, sent unasked by some units
   {
-    ESP_LOGD(TAG, "Received query response");
+    ESP_LOGV(TAG, "Ignoring telemetry packet");
+  } else if (is_type(this->rx_buffer_, 0x89) || is_type(this->rx_buffer_, 0xC9))  // Received query response
+  {
+    ESP_LOGD(TAG, "Received query response (%02X %02X, %u bytes)", this->rx_buffer_[2], this->rx_buffer_[3],
+             (unsigned) this->rx_buffer_.size());
 
-    if (this->rx_buffer_.size() != 125) {
-      ESP_LOGW(TAG, "Received invalid query response");
+    if (!is_usable_query_response(this->rx_buffer_))
       return;
-    }
 
     if (this->rx_buffer_[14] == 0x31)          // Check if power state is off
       this->mode = climate::CLIMATE_MODE_OFF;  // Climate is off
@@ -464,10 +503,10 @@ void PanasonicACWLAN::handle_packet() {
     // this->action = action;
 
     this->publish_state();
-  } else if (this->rx_buffer_[2] == 0x10 && this->rx_buffer_[3] == 0x88)  // Command ack
+  } else if (is_type(this->rx_buffer_, 0x88))  // Command ack
   {
     ESP_LOGV(TAG, "Received command ack");
-  } else if (this->rx_buffer_[2] == 0x10 && this->rx_buffer_[3] == 0x0A)  // Report
+  } else if (is_type(this->rx_buffer_, 0x0A))  // Report
   {
     ESP_LOGV(TAG, "Received report");
     send_command(CMD_REPORT_ACK, sizeof(CMD_REPORT_ACK), CommandType::Response);
@@ -540,12 +579,19 @@ void PanasonicACWLAN::handle_packet() {
 
           update_nanoex(determine_nanoex(this->rx_buffer_[currentIndex + 2]));
           break;
-        case 0x20:
-          ESP_LOGV(TAG, "Received unknown nanoex field");
-          // Not sure what this one, ignore it for now
+        case 0x20:  // Seems related to nanoeX
+        case 0x21:  // The others are asked for in CMD_POLL but not decoded yet
+        case 0x32:
+        case 0x34:
+        case 0x35:
+        case 0xBB:
+        case 0xBE:
+          ESP_LOGV(TAG, "Ignoring report field 0x%02X: 0x%02X", this->rx_buffer_[currentIndex],
+                   this->rx_buffer_[currentIndex + 2]);
           break;
         default:
-          ESP_LOGW(TAG, "Report has unknown field");
+          ESP_LOGW(TAG, "Report has unknown field 0x%02X: 0x%02X", this->rx_buffer_[currentIndex],
+                   this->rx_buffer_[currentIndex + 2]);
           break;
       }
     }
@@ -564,7 +610,11 @@ void PanasonicACWLAN::handle_packet() {
 }
 
 void PanasonicACWLAN::handle_handshake_packet() {
-  if (this->rx_buffer_[2] == 0x00 && this->rx_buffer_[3] == 0x89)  // Answer for handshake 2
+  if (this->rx_buffer_[2] == 0x01 && this->rx_buffer_[3] == 0x01)  // Some units ping during the handshake
+  {
+    ESP_LOGD(TAG, "Answering ping during handshake");
+    send_command(CMD_PING, sizeof(CMD_PING), CommandType::Response);
+  } else if (this->rx_buffer_[2] == 0x00 && this->rx_buffer_[3] == 0x89)  // Answer for handshake 2
   {
     ESP_LOGD(TAG, "Answering handshake [2/16]");
     send_command(CMD_HANDSHAKE_3, sizeof(CMD_HANDSHAKE_3));
@@ -608,6 +658,13 @@ void PanasonicACWLAN::handle_handshake_packet() {
   {
     ESP_LOGD(TAG, "Answering handshake [12/16]");
     send_command(CMD_HANDSHAKE_13, sizeof(CMD_HANDSHAKE_13));
+  } else if (this->rx_buffer_.size() > 15 && this->rx_buffer_[14] == 0x83 &&
+             this->rx_buffer_[15] == HEADER)  // Etherea generation handshake failure
+  {
+    // A 15 byte packet ending in 0x83 with the next packet right behind it, the handshake does not continue after
+    // this. A second handshake is expected to succeed.
+    ESP_LOGD(TAG, "Received 83 5A handshake failure, restarting handshake");
+    this->state_ = ACState::Initializing;
   } else if (this->rx_buffer_[2] == 0x10 && this->rx_buffer_[3] == 0x88)  // Answer for handshake 13
   {
     // Ignore
@@ -729,7 +786,8 @@ void PanasonicACWLAN::send_packet(std::vector<uint8_t> packet, CommandType type)
  * Helpers
  */
 void PanasonicACWLAN::handle_resend() {
-  if (this->waiting_for_response_ && millis() - this->last_packet_sent_ > RESPONSE_TIMEOUT &&
+  if (this->waiting_for_response_ && this->last_command_ != nullptr &&
+      millis() - this->last_packet_sent_ > RESPONSE_TIMEOUT &&
       this->rx_buffer_.empty())  // Check if AC failed to respond in time and resend packet, if nothing was received yet
   {
     ESP_LOGD(TAG, "Resending previous packet");

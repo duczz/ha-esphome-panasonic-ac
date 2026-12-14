@@ -107,6 +107,8 @@ Works on the ESP8266 but **ESP32 is preferred** for the multiple hardware serial
 
 This list is not exhaustive. If your model works (or doesn't), please open an issue.
 
+Some CN-WLAN units answer the DNSK-P11 protocol slightly differently (header `0x3A`, packet types `0x90 …`, query responses longer than 125 bytes, extra ping and telemetry packets, a failing first handshake on Etherea units). These answers are understood as well. They were found by [bl0ckstat/esphome-panasonic-ac](https://github.com/bl0ckstat/esphome-panasonic-ac) on CS-RU12YKA, CS-RU18YKA and CS-RU24YKA units.
+
 ---
 
 ## 📦 Requirements

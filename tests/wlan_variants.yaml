@@ -1,0 +1,35 @@
+# Runs the component on the ESPHome host platform, see test_wlan_variants.py
+esphome:
+  name: wlan-variants-test
+  on_boot:
+    priority: 1100  # Before the UART opens its port
+    then:
+      - lambda: id(ac_uart).set_name(getenv("AC_PORT"));
+
+host:
+
+logger:
+  level: VERBOSE
+
+api:
+  port: 16054
+  reboot_timeout: 0s
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [panasonic_ac]
+
+uart:
+  id: ac_uart
+  port: /dev/null  # Replaced in on_boot
+  baud_rate: 9600
+  parity: EVEN
+
+climate:
+  - platform: panasonic_ac
+    type: wlan
+    name: AC
+    outside_temperature:
+      name: Outside

@@ -8,7 +8,11 @@ namespace esphome {
 namespace panasonic_ac {
 namespace WLAN {
 
-static const uint8_t HEADER = 0x5A;  // The header of the protocol, every packet starts with this
+static const uint8_t HEADER = 0x5A;      // The header of the protocol, every packet we send starts with this
+static const uint8_t HEADER_ALT = 0x3A;  // Some units answer with this (reported for CS-RU*YKA)
+
+static const size_t QUERY_RESPONSE_LENGTH = 125;     // Length of the query response the field offsets were taken from
+static const size_t QUERY_RESPONSE_MIN_LENGTH = 68;  // Shortest query response that holds every field we read
 
 static const int INIT_TIMEOUT = 10000;       // Time to wait before initializing after boot
 static const int INIT_END_TIMEOUT = 10000;   // Time to wait for last handshake packet

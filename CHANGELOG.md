@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### ✨ New Features
+
+- **CN-WLAN: Units That Answer Differently** — Some CN-WLAN units answer the DNSK-P11 protocol differently from the units this component was written against, so the handshake never finished or the AC state was never read. These answers are now understood, ported from [bl0ckstat/esphome-panasonic-ac](https://github.com/bl0ckstat/esphome-panasonic-ac) (tested there on CS-RU12YKA, CS-RU18YKA and CS-RU24YKA):
+  - packets starting with `0x3A` instead of `0x5A`,
+  - answers of type `0x90 …` instead of `0x10 …` (query response `90 C9`, command ack `90 88`, report `90 0A`),
+  - query responses longer than 125 bytes. They are only used if every field sits at the offset it is read from, otherwise they are dropped with `Ignoring query response, field 0x.. is not at offset ..`,
+  - pings of type `11 01`, and pings during the handshake,
+  - telemetry packets (`11 03`), ignored at `VERBOSE` instead of logged as unknown,
+  - a failed handshake reported for Etherea units (a packet ending in `83` with the next packet right behind it): the handshake starts over instead of hanging until the component is marked as failed.
+
+  Every packet still has to pass the checksum. **Affected:** CN-WLAN units that send these answers, nothing changes for the others. Checked against a simulated AC (`tests/test_wlan_variants.py`), not yet on real hardware.
+
+### 🔧 Code Quality
+
+- **CN-WLAN Log Messages** — Dropped packets log their header byte, query responses their type and length, unknown report fields their key and value. Report fields that are polled but not decoded yet (`0x21`, `0x32`, `0x34`, `0x35`, `0xBB`, `0xBE`) are logged at `VERBOSE` instead of as a warning.
+- **CN-WLAN Resend Guard** — `handle_resend()` only resends if a command was sent before.
+
 ## [2.6.5] – 2026-11-25
 
 A release for CN-CNT setups (CZ-TACG1): command confirmation with automatic resend, plus several bug fixes. WLAN (DNSK-P11) is unaffected.
