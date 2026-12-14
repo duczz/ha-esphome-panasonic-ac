@@ -21,12 +21,13 @@
 - **CN-WLAN: Answers Carry the Counter of the Packet They Answer** — As with the original adapter. Before, a packet the component does not answer (a CS-Z35ZKEW sends `00 4C` after the handshake) shifted the counter of the following answers, and the AC sent its next report again.
 - **CN-WLAN: Outside Temperature `0x7E`** — Logged as not available at `VERBOSE` instead of an out of range warning on every poll. A CS-Z35ZKEW reports it while it is off.
 - **CN-WLAN: Handshake Is Retried** — When the handshake does not finish within 30 s, it starts over after a 10 s pause instead of marking the component as failed until the next reboot. The component shows a warning until the handshake succeeds.
-- **CN-WLAN: Byte Before the Target Temperature** — Set commands now send `0x02` instead of `0x00` in the byte before the target temperature key (`0x31`), as the original adapter does in its poll command. bl0ckstat/esphome-panasonic-ac did this only when the temperature was the first value of the command; here it applies at any position, e.g. also when mode and temperature are changed together. **Affected:** all CN-WLAN setups, this is the one change in what is sent to the AC. Not yet tested on real hardware.
+- **CN-WLAN: Keys Below `0x80` Are Sent as `02 xx`** — Keys are 16 bit: the byte before the key is `0x02` for keys below `0x80` (target temperature `02 31`, nanoeX `02 33`, presets `02 34`/`02 35`) and `0x00` for the others, as in the poll command, in the original adapter's poll and in the key list a CS-Z35ZKEW sends during the handshake. Set commands sent `0x00` for all of them. A CS-Z35ZKEW rejects `00 33`, so nanoeX could not be switched there. bl0ckstat/esphome-panasonic-ac sent `0x02` only when the target temperature was the first value of the command. **Affected:** all CN-WLAN setups, this is the one change in what is sent to the AC. Verified on a CS-Z35ZKEW for the target temperature and nanoeX.
 
 ### 🔧 Code Quality
 
 - **CN-WLAN Log Messages** — Dropped packets log their header byte, query responses their type and length, unknown report fields their key and value. Report fields that are polled but not decoded yet (`0x21`, `0x32`, `0x34`, `0x35`, `0xBB`, `0xBE`) are logged at `VERBOSE` instead of as a warning.
 - **CN-WLAN Resend Guard** — `handle_resend()` only resends if a command was sent before.
+- **CN-WLAN: Rejected Commands Are Logged** — When the AC answers a command with a status other than `00` (a CS-Z35ZKEW answers `03` for a key it does not know and does not apply it), `AC did not accept the command (status ..)` is logged as a warning.
 - **CN-WLAN: Packets Without a Known Answer** — `00 4A` and `00 4C`, which a CS-Z35ZKEW sends after every command and after the handshake, are logged at `DEBUG` instead of as unknown packets. `Correcting shifted rx counter` is logged at `DEBUG` too: it is expected after such a packet, and answers carry the AC's counter now.
 
 ## [2.6.5] – 2026-11-25

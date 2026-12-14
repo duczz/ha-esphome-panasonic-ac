@@ -121,6 +121,7 @@ class FakeAC:
         self.silent_until = 0  # Ignore the ESP until this time (loop time)
         self.after_handshake_15 = []  # (t1, t2, payload) the AC sends on its own after handshake 15
         self.after_command = []  # (t1, t2, payload) the AC sends on its own after acknowledging a command
+        self.rejected = []  # Set commands the AC did not accept
         self.report_counters = []  # Counter of every report we sent
         self.unexpected = []
         self.next_write = 0
@@ -199,6 +200,11 @@ class FakeAC:
         elif kind == (0x10, 0x08):  # Set command
             pairs = [(p[12 + 4 * i], p[14 + 4 * i]) for i in range(p[10])]
             self.sets.append(p)
+            # Like a CS-Z35ZKEW: a key with the wrong first byte is not known, the command is answered with status 3
+            if any(p[11 + 4 * i] != (0x02 if key < 0x80 else 0x00) for i, (key, _) in enumerate(pairs)):
+                self.rejected.append(p)
+                self.answer(p, self.variant["type"], 0x88, [0x03, *p[7:-1]])
+                return
             self.state.update(pairs)
             self.answer(p, self.variant["type"], 0x88)
             for packet in self.after_command:
@@ -289,12 +295,28 @@ async def set_and_report(d):
     assert d.climate.target_temperature == 23
 
 
+async def nanoex_and_preset(d):
+    d.client.switch_command(d.keys["NanoeX"], True)
+    await asyncio.sleep(0.6)
+    assert d.ac.state[0x33] == 0x45
+    assert d.states[d.keys["NanoeX"]].state
+
+    d.client.climate_command(d.keys["AC"], custom_preset="Powerful")
+    await asyncio.sleep(0.6)
+    assert d.ac.state[0xB2] == 0x42
+    assert d.climate.custom_preset == "Powerful"
+    assert not d.ac.rejected
+    # nanoeX and the preset keys are 16 bit keys 02 33, 02 34 and 02 35 as well
+    assert pair_prefixes(d.ac.sets[-1]) == {0xB2: 0x00, 0x35: 0x02, 0x34: 0x02}
+
+
 async def standard_unit(d):
     assert_start_state(d)
     d.ac.unsolicited(0x01, 0x01)  # Ping
     await asyncio.sleep(0.3)
     assert d.ac.count(0x01, 0x81) == 1
     await set_and_report(d)
+    await nanoex_and_preset(d)
 
 
 async def variant_unit(d):
@@ -366,6 +388,13 @@ async def cs_z35zkew_boot(d):
     assert d.count("Not answering 00 4A") == 1
     assert d.climate.custom_fan_mode == "4"
     assert report_ack_counters(d) == d.ac.report_counters
+
+    await nanoex_and_preset(d)
+
+    # A command the AC does not accept is logged
+    d.ac.answer(d.ac.sets[-1], 0x10, 0x88, [0x03, *d.ac.sets[-1][7:-1]])
+    await asyncio.sleep(0.3)
+    assert d.count("AC did not accept the command (status 03)") == 1
 
 
 async def handshake_retry(d):

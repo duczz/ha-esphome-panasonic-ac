@@ -556,7 +556,13 @@ void PanasonicACWLAN::handle_packet() {
     this->publish_state();
   } else if (is_type(this->rx_buffer_, 0x88))  // Command ack
   {
-    ESP_LOGV(TAG, "Received command ack");
+    // The byte after the length is 0x00 if the AC accepted the command. A CS-Z35ZKEW answers a key it does not know
+    // with 0x03, and does not apply or report it.
+    if (this->rx_buffer_.size() > 7 && this->rx_buffer_[6] != 0x00) {
+      ESP_LOGW(TAG, "AC did not accept the command (status %02X)", this->rx_buffer_[6]);
+    } else {
+      ESP_LOGV(TAG, "Received command ack");
+    }
   } else if (is_type(this->rx_buffer_, 0x0A))  // Report
   {
     ESP_LOGV(TAG, "Received report");
@@ -752,11 +758,11 @@ void PanasonicACWLAN::send_set_command() {
   packet[10] = this->set_queue_index_;  // Key value pair counter
 
   for (int i = 0; i < this->set_queue_index_; i++) {
-    // The byte before each key. CMD_POLL, taken from the original adapter, has 0x02 before the target temperature
-    // (0x31), so it is sent with 0x02 here too. The other keys keep 0x00 as before, although CMD_POLL also has 0x02
-    // before nanoeX and the preset keys (0x33 to 0x35). For the first key this is packet[11], for the others the
-    // last byte of the pair before.
-    packet[11 + (i * 4)] = this->set_queue_[i][0] == 0x31 ? 0x02 : 0x00;
+    // The byte before each key: keys are 16 bit, 0x02 xx below 0x80 (target temperature, nanoeX, presets) and
+    // 0x00 xx above, as in CMD_POLL, in the original adapter's poll and in the key list a CS-Z35ZKEW sends in its
+    // answer to handshake 10. A CS-Z35ZKEW rejects 0x00 0x33. For the first key this is packet[11], for the others
+    // the last byte of the pair before.
+    packet[11 + (i * 4)] = this->set_queue_[i][0] < 0x80 ? 0x02 : 0x00;
     packet[12 + (i * 4) + 0] = this->set_queue_[i][0];  // Key
     packet[12 + (i * 4) + 1] = 0x01;                    // Unknown, always 0x01
     packet[12 + (i * 4) + 2] = this->set_queue_[i][1];  // Value

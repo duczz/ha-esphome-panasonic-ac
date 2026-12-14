@@ -33,3 +33,5 @@ climate:
     name: AC
     outside_temperature:
       name: Outside
+    nanoex_switch:
+      name: NanoeX
