@@ -19,15 +19,14 @@ static const int INIT_END_TIMEOUT = 10000;   // Time to wait for last handshake 
 static const int FIRST_POLL_TIMEOUT = 650;   // Time to wait before requesting the first poll
 static const int POLL_INTERVAL = 30000;      // The interval at which to poll the AC
 static const int RESPONSE_TIMEOUT = 600;     // The timeout after which we expect a response to our last command
-static const int INIT_FAIL_TIMEOUT = 30000;  // The timeout after which the initialization is considered failed
+static const int INIT_FAIL_TIMEOUT = 30000;  // The timeout after which the handshake is started over
 
 enum class ACState {
   Initializing,     // Before first handshake packet is sent
   Handshake,        // During the initial handshake
   FirstPoll,        // After the handshake, before polling for the first time
   HandshakeEnding,  // After the first poll, waiting for the last handshake packet
-  Ready,            // All done, ready to receive regular packets
-  Failed            // Initialization failed
+  Ready             // All done, ready to receive regular packets
 };
 
 class PanasonicACWLAN : public PanasonicAC {
@@ -57,6 +56,7 @@ class PanasonicACWLAN : public PanasonicAC {
   uint8_t set_queue_index_ = 0;  // Stores the index of the next key/value set
 
   void handle_init_packets();
+  void handle_received_packet();
   void handle_handshake_packet();
 
   void handle_poll();

@@ -1,5 +1,6 @@
 #include "esppac.h"
 #include <cmath>
+#include <algorithm>
 
 #include "esphome/core/log.h"
 
@@ -372,10 +373,18 @@ bool PanasonicAC::has_valid_external_temperature_sensor() const {
 void PanasonicAC::log_packet(const std::vector<uint8_t> &data, bool outgoing) {
 #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_VERBOSE
   // Stack buffer instead of format_hex_pretty(): the std::string variant moved to alloc_helpers.h
-  // (no longer included via helpers.h since ESPHome 2026.11). RX packets are capped at MAX_RX_BUFFER_SIZE.
-  char buf[format_hex_pretty_size(MAX_RX_BUFFER_SIZE)];
-  format_hex_pretty_to(buf, sizeof(buf), data.data(), data.size());
-  ESP_LOGV(TAG, "%s: %s", outgoing ? "TX" : "RX", buf);
+  // (no longer included via helpers.h since ESPHome 2026.11). Long packets are logged in chunks, a log line is cut
+  // off after about 500 characters.
+  static const size_t CHUNK = 64;
+  char buf[format_hex_pretty_size(CHUNK)];
+  for (size_t offset = 0; offset < data.size(); offset += CHUNK) {
+    format_hex_pretty_to(buf, sizeof(buf), data.data() + offset, std::min(CHUNK, data.size() - offset));
+    if (offset == 0) {
+      ESP_LOGV(TAG, "%s: %s", outgoing ? "TX" : "RX", buf);
+    } else {
+      ESP_LOGV(TAG, "%s +%u: %s", outgoing ? "TX" : "RX", (unsigned) offset, buf);
+    }
+  }
 #else
   (void) data;
   (void) outgoing;

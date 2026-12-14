@@ -9,6 +9,17 @@ namespace WLAN {
 
 static const char *const TAG = "panasonic_ac.dnskp11";
 
+// Length of the packet at the start of the buffer, taken from its length field: header, counter, 2 type bytes,
+// 2 length bytes, the payload and the checksum. 0 if it is not complete yet or has no length field (sync packets,
+// noise), these are handled once nothing arrived for READ_TIMEOUT.
+static size_t complete_packet_length(const std::vector<uint8_t> &buffer) {
+  if (buffer.size() < 6 || (buffer[0] != HEADER && buffer[0] != HEADER_ALT))
+    return 0;
+
+  size_t length = 7 + (buffer[4] << 8 | buffer[5]);
+  return buffer.size() >= length ? length : 0;
+}
+
 void PanasonicACWLAN::setup() {
   PanasonicAC::setup();
 
@@ -20,48 +31,72 @@ void PanasonicACWLAN::loop() {
     handle_init_packets();  // Handle initialization packets separate from normal packets
 
     if (millis() - this->init_time_ > INIT_FAIL_TIMEOUT) {
-      this->state_ = ACState::Failed;
-      mark_failed();
-      return;
-    }
-  }
-
-  if (millis() - this->last_read_ > READ_TIMEOUT &&
-      !this->rx_buffer_.empty())  // Check if our read timed out and we received something
-  {
-    log_packet(this->rx_buffer_);
-
-    if (this->rx_buffer_[0] == 0x70 && this->rx_buffer_.size() >= 15) {
-      bool defrost = (this->rx_buffer_[14] == 0x02);
-      update_defrost(defrost);
+      // Start over after a pause instead of giving up for good: some units keep answering with sync packets for a
+      // while when the ESP restarted in the middle of a session.
+      ESP_LOGW(TAG, "Handshake did not finish, starting over");
+      this->status_set_warning();
+      this->state_ = ACState::Initializing;
+      this->init_time_ = millis();  // The next handshake starts after INIT_TIMEOUT
+      this->transmit_packet_count_ = 0;
+      this->receive_packet_count_ = 0;
+      this->waiting_for_response_ = false;
       this->rx_buffer_.clear();
       return;
     }
-
-    if (!verify_packet())  // Verify length, header, counter and checksum
-      return;
-
-    this->waiting_for_response_ =
-        false;  // Set that we are not waiting for a response anymore since we received a valid one
-    this->last_packet_received_ = millis();  // Set the time at which we received our last packet
-
-    if (this->state_ == ACState::Ready || this->state_ == ACState::FirstPoll ||
-        this->state_ == ACState::HandshakeEnding)  // Parse regular packets
-    {
-      handle_packet();  // Handle regular packet
-    } else              // Parse handshake packets
-    {
-      handle_handshake_packet();  // Not initialized yet, handle handshake packet
-    }
-
-    this->rx_buffer_.clear();  // Reset buffer
   }
 
+  // Read first: bytes that arrived while the loop was busy still belong to the packet being received
   PanasonicAC::read_data();
+
+  while (!this->rx_buffer_.empty()) {
+    size_t length = complete_packet_length(this->rx_buffer_);
+
+    if (length == 0) {
+      if (millis() - this->last_read_ <= READ_TIMEOUT)
+        break;  // Wait for the rest of the packet
+
+      length = this->rx_buffer_.size();  // Nothing arrived for READ_TIMEOUT, handle what we have
+    }
+
+    // Packets can arrive back to back, keep what follows this one for the next round
+    std::vector<uint8_t> next(this->rx_buffer_.begin() + length, this->rx_buffer_.end());
+    this->rx_buffer_.resize(length);
+    handle_received_packet();
+    this->rx_buffer_ = std::move(next);
+  }
 
   handle_resend();  // Handle packets that need to be resent
 
   handle_poll();  // Handle sending poll packets
+}
+
+void PanasonicACWLAN::handle_received_packet() {
+  log_packet(this->rx_buffer_);
+
+  if (this->rx_buffer_[0] == 0x70 && this->rx_buffer_.size() >= 15) {
+    bool defrost = (this->rx_buffer_[14] == 0x02);
+    update_defrost(defrost);
+    this->rx_buffer_.clear();
+    return;
+  }
+
+  if (!verify_packet())  // Verify length, header, counter and checksum
+    return;
+
+  this->waiting_for_response_ =
+      false;  // Set that we are not waiting for a response anymore since we received a valid one
+  this->last_packet_received_ = millis();  // Set the time at which we received our last packet
+
+  if (this->state_ == ACState::Ready || this->state_ == ACState::FirstPoll ||
+      this->state_ == ACState::HandshakeEnding)  // Parse regular packets
+  {
+    handle_packet();  // Handle regular packet
+  } else              // Parse handshake packets
+  {
+    handle_handshake_packet();  // Not initialized yet, handle handshake packet
+  }
+
+  this->rx_buffer_.clear();  // Reset buffer
 }
 
 /*
@@ -249,9 +284,16 @@ bool PanasonicACWLAN::verify_packet() {
 
   if (this->rx_buffer_[0] == 0x66)  // Sync packets are the only packet not starting with 0x5A or 0x3A
   {
-    ESP_LOGI(TAG, "Received sync packet, triggering initialization");
-    this->init_time_ -= INIT_TIMEOUT;  // Set init time back to trigger a initialization now
-    this->rx_buffer_.clear();          // Reset buffer
+    // The AC sends 66 08 00 01 01 F6 when it starts, the original adapter starts the handshake right away. Some
+    // units also answer handshake packets with a sync packet while they still hold an older session.
+    if (this->state_ == ACState::Initializing) {
+      ESP_LOGI(TAG, "Received sync packet, triggering initialization");
+      this->init_time_ -= INIT_TIMEOUT;  // Set init time back to trigger a initialization now
+    } else {
+      // Moving init_time_ here would only bring INIT_FAIL_TIMEOUT closer
+      ESP_LOGD(TAG, "Received sync packet");
+    }
+    this->rx_buffer_.clear();  // Reset buffer
     return false;
   }
 
@@ -604,6 +646,7 @@ void PanasonicACWLAN::handle_packet() {
   {
     ESP_LOGI(TAG, "Panasonic AC component v%s initialized", VERSION);
     this->state_ = ACState::Ready;
+    this->status_clear_warning();
   } else {
     ESP_LOGW(TAG, "Received unknown packet");
   }
@@ -658,13 +701,6 @@ void PanasonicACWLAN::handle_handshake_packet() {
   {
     ESP_LOGD(TAG, "Answering handshake [12/16]");
     send_command(CMD_HANDSHAKE_13, sizeof(CMD_HANDSHAKE_13));
-  } else if (this->rx_buffer_.size() > 15 && this->rx_buffer_[14] == 0x83 &&
-             this->rx_buffer_[15] == HEADER)  // Etherea generation handshake failure
-  {
-    // A 15 byte packet ending in 0x83 with the next packet right behind it, the handshake does not continue after
-    // this. A second handshake is expected to succeed.
-    ESP_LOGD(TAG, "Received 83 5A handshake failure, restarting handshake");
-    this->state_ = ACState::Initializing;
   } else if (this->rx_buffer_[2] == 0x10 && this->rx_buffer_[3] == 0x88)  // Answer for handshake 13
   {
     // Ignore

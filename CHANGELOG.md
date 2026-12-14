@@ -9,13 +9,15 @@
   - answers of type `0x90 …` instead of `0x10 …` (query response `90 C9`, command ack `90 88`, report `90 0A`),
   - query responses longer than 125 bytes. They are only used if every field sits at the offset it is read from, otherwise they are dropped with `Ignoring query response, field 0x.. is not at offset ..`,
   - pings of type `11 01`, and pings during the handshake,
-  - telemetry packets (`11 03`), ignored at `VERBOSE` instead of logged as unknown,
-  - a failed handshake reported for Etherea units (a packet ending in `83` with the next packet right behind it): the handshake starts over instead of hanging until the component is marked as failed.
+  - telemetry packets (`11 03`), ignored at `VERBOSE` instead of logged as unknown.
 
   Every packet still has to pass the checksum. **Affected:** CN-WLAN units that send these answers, nothing changes for the others. Checked against a simulated AC (`tests/test_wlan_variants.py`), not yet on real hardware.
 
 ### 🐛 Bug Fixes
 
+- **CN-WLAN: Handshake Answers Longer Than 256 Bytes** — Some units answer handshake 10 with a long list of their features, 297 bytes on one unit. The receive buffer was capped at 256 bytes, so the packet was cleared halfway (`Receive buffer overflow, clearing`) and handshake 10 was repeated until the component was marked as failed. The cap is now 1024 bytes, and packets are read by their length field: a busy loop no longer cuts a packet in two, and packets that arrive back to back are handled one after the other. Long packets are logged in lines of 64 bytes at `VERBOSE`, a single log line was cut off before. **Affected:** CN-WLAN units with a long feature list.
+- **CN-WLAN: Sync Packets Made the Handshake Fail** — Every sync packet (`66 …`) moved the handshake deadline 10 s closer, so two of them during the handshake marked the component as failed within a second. A sync packet now only starts a handshake that is still waiting. **Affected:** CN-WLAN units that answer the handshake with sync packets, seen after the ESP restarted while the AC still held the old session.
+- **CN-WLAN: Handshake Is Retried** — When the handshake does not finish within 30 s, it starts over after a 10 s pause instead of marking the component as failed until the next reboot. The component shows a warning until the handshake succeeds.
 - **CN-WLAN: Byte Before the Target Temperature** — Set commands now send `0x02` instead of `0x00` in the byte before the target temperature key (`0x31`), as the original adapter does in its poll command. bl0ckstat/esphome-panasonic-ac did this only when the temperature was the first value of the command; here it applies at any position, e.g. also when mode and temperature are changed together. **Affected:** all CN-WLAN setups, this is the one change in what is sent to the AC. Not yet tested on real hardware.
 
 ### 🔧 Code Quality

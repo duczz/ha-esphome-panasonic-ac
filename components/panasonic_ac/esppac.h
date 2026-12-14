@@ -15,7 +15,8 @@ namespace panasonic_ac {
 
 static const char *const VERSION = "2.6.5";
 
-static const size_t MAX_RX_BUFFER_SIZE = 256;  // Maximum receive buffer size to prevent OOM from UART noise
+static const size_t MAX_RX_BUFFER_SIZE = 1024;  // Maximum receive buffer size to prevent OOM from UART noise.
+                                               // Some WLAN units answer the handshake with ~300 bytes.
 static const uint8_t READ_TIMEOUT = 20;        // The maximum time to wait before considering a packet complete
 
 static const uint8_t MIN_TEMPERATURE = 16;     // Minimum temperature as reported by Panasonic app

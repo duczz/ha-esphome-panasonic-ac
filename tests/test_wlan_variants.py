@@ -1,8 +1,9 @@
 """Tests the WLAN (DNSK-P11) protocol against a fake AC on a pseudo terminal.
 
 Covers the answers some units send instead of the ones the component was written against (0x3A header,
-0x90 packet types, query responses that are not 125 bytes long, 0x11 pings and telemetry, the Etherea
-handshake failure) and the layout of the set command.
+0x90 packet types, query responses that are not 125 bytes long, 0x11 pings and telemetry), packets that are
+longer than 256 bytes or arrive back to back, sync packets during the handshake, the retry of a handshake that
+did not finish, and the layout of the set command.
 
 Needs a venv with ESPHome (aioesphomeapi comes with it) on Linux or macOS:
 
@@ -90,13 +91,8 @@ def query_payload(state, length, keys):
     return payload + [0x00, 0x86, blob] + [0x00] * blob
 
 
-def etherea_failure(counter):
-    """A 15 byte packet ending in 0x83, directly followed by the next packet: arrives as one buffer."""
-    first = [0x5A, counter, 0x10, 0x88, 0x00, 0x08] + [0x00] * 8
-    first[-1] = (0x7D - sum(first)) & 0xFF  # So the checksum becomes 0x83
-    first.append(-sum(first) & 0xFF)
-    assert first[14] == 0x83
-    return bytes(first) + frame(0x5A, counter, 0x10, 0x88, [])
+# Answer to handshake 2 of a unit that still holds an older session, seen on a real unit
+SYNC_ANSWER = bytes([0x66, 0x08, 0x00, 0x01, 0x81, 0x76])
 
 
 class FakeAC:
@@ -112,7 +108,10 @@ class FakeAC:
         self.sets = []  # Every set command after the handshake
         self.handshake_13 = False
         self.ping_in_handshake = False
-        self.etherea = False
+        self.joined = False  # Answer handshake 13 and send the next packet in one write
+        self.handshake_10_length = 0  # Payload length of the answer to handshake 10
+        self.sync_answers = 0  # Answer that many handshake 2 packets with SYNC_ANSWER
+        self.silent_until = 0  # Ignore the ESP until this time (loop time)
         self.unexpected = []
         self.next_write = 0
         self.buffer = b""
@@ -145,20 +144,29 @@ class FakeAC:
                 self.unexpected.append(packet)
                 continue
             self.received.append(packet)
-            self.handle(packet)
+            if asyncio.get_running_loop().time() >= self.silent_until:
+                self.handle(packet)
 
     def handle(self, p):
         kind = (p[2], p[3])
-        if kind in HANDSHAKE:
+        if kind == (0x00, 0x09) and self.sync_answers > 0:
+            self.sync_answers -= 1
+            self.send(SYNC_ANSWER)
+        elif kind == (0x10, 0x01) and self.handshake_10_length:
+            self.answer(p, 0x10, 0x81, [0x01] * self.handshake_10_length)
+        elif kind in HANDSHAKE:
             self.answer(p, *HANDSHAKE[kind])
             if kind == (0x00, 0x0C) and self.ping_in_handshake:
                 self.unsolicited(0x01, 0x01)
         elif kind == (0x10, 0x08) and not self.handshake_13:
-            if self.etherea:
-                self.etherea = False  # Fails once, the next handshake succeeds
-                self.send(etherea_failure(p[1]))
-                return
             self.handshake_13 = True
+            if self.joined:
+                # The answer is 15 bytes and ends in 0x83, the next packet starts with 0x5A
+                ack = frame(self.variant["header"], p[1], 0x10, 0x88, [0x00, 0x01, 0x30, 0x01, 0x01, 0x02, 0x42, 0x00])
+                assert len(ack) == 15 and ack[14] == 0x83
+                self.send(ack + frame(self.variant["header"], self.counter, 0x01, 0x09, []))
+                self.counter += 1
+                return
             self.answer(p, 0x10, 0x88)
             self.unsolicited(0x01, 0x09)
         elif kind == (0x00, 0x06):
@@ -185,7 +193,7 @@ class FakeAC:
 
 
 class Device:
-    async def start(self, ac):
+    async def start(self, ac, wait=25):
         self.ac = ac
         self.process = subprocess.Popen(
             [BINARY], env={**os.environ, "AC_PORT": self.ac.port}, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT
@@ -206,7 +214,7 @@ class Device:
         self.client.subscribe_states(lambda s: self.states.__setitem__(s.key, s))
         # Sync packet: starts the handshake now instead of 10 s after boot
         os.write(self.ac.fd, bytes([0x66, 0x00, 0x00, 0x00, 0x00, 0x00]))
-        for _ in range(250):
+        for _ in range(wait * 10):
             if self.count("initialized"):
                 break
             await asyncio.sleep(0.1)
@@ -226,10 +234,11 @@ class Device:
     def count(self, text):
         return sum(text in line for line in self.logs)
 
-    def check_clean(self):
+    def check_clean(self, allowed=()):
         assert not self.ac.unexpected, [p.hex(" ") for p in self.ac.unexpected]
-        for text in ("Dropping", "unknown", "Correcting shifted", "Resending"):
-            assert self.count(text) == 0, text
+        for text in ("Dropping", "unknown", "Correcting shifted", "Resending", "overflow"):
+            if text not in allowed:
+                assert self.count(text) == 0, text
 
 
 def assert_start_state(d):
@@ -296,36 +305,58 @@ async def unexpected_layout(d):
     assert math.isnan(d.climate.current_temperature)
 
 
-async def etherea_restart(d):
-    assert d.count("restarting handshake") == 1
-    assert d.ac.count(0x00, 0x09) == 2  # Handshake started twice
+async def joined_packets(d):
+    assert d.ac.count(0x00, 0x09) == 1  # One handshake, the joined packets are handled one after the other
     assert_start_state(d)
 
 
-def variant_with_ping(ac):
-    ac.ping_in_handshake = True
-    return ac
+async def long_handshake_answer(d):
+    assert d.ac.count(0x10, 0x01) == 1  # The 297 byte answer to handshake 10 is used on the first try
+    assert_start_state(d)
 
 
-def etherea(ac):
-    ac.etherea = True
+async def sync_during_handshake(d):
+    # The sync packet that starts the handshake, then 3 answers to handshake 2
+    assert d.count("Received sync packet, triggering initialization") == 1
+    assert d.count("Received sync packet") == 4
+    assert d.count("starting over") == 0
+    assert_start_state(d)
+
+
+async def handshake_retry(d):
+    assert d.count("Handshake did not finish, starting over") == 1
+    assert_start_state(d)
+
+
+def configured(ac, **options):
+    for key, value in options.items():
+        setattr(ac, key, value)
     return ac
 
 
 TESTS = [
-    (standard_unit, lambda: FakeAC(STANDARD)),
-    (variant_unit, lambda: variant_with_ping(FakeAC(VARIANT))),
+    (standard_unit, lambda: FakeAC(STANDARD), {}),
+    (variant_unit, lambda: configured(FakeAC(VARIANT), ping_in_handshake=True), {}),
     # An extra key before 0xBB moves the temperatures to other offsets
-    (unexpected_layout, lambda: FakeAC(VARIANT, QUERY_KEYS[:12] + [0x99] + QUERY_KEYS[12:])),
-    (etherea_restart, lambda: etherea(FakeAC(STANDARD))),
+    (unexpected_layout, lambda: FakeAC(VARIANT, QUERY_KEYS[:12] + [0x99] + QUERY_KEYS[12:]), {}),
+    (joined_packets, lambda: configured(FakeAC(STANDARD), joined=True), {}),
+    # 297 bytes in total, as on a real unit
+    (long_handshake_answer, lambda: configured(FakeAC(STANDARD), handshake_10_length=290), {}),
+    (sync_during_handshake, lambda: configured(FakeAC(STANDARD), sync_answers=3), {"allowed": ("Resending",)}),
+    # Silent until after the first handshake gave up, about 20 s after the start
+    (
+        handshake_retry,
+        lambda: configured(FakeAC(STANDARD), silent_until=asyncio.get_running_loop().time() + 22),
+        {"allowed": ("Resending",), "wait": 50},
+    ),
 ]
 
 
-async def run(test, make_ac):
-    device = await Device().start(make_ac())
+async def run(test, make_ac, options):
+    device = await Device().start(make_ac(), options.get("wait", 25))
     try:
         await test(device)
-        device.check_clean()
+        device.check_clean(options.get("allowed", ()))
     except AssertionError:
         print("\n".join(device.logs))
         raise
@@ -336,10 +367,10 @@ async def run(test, make_ac):
 def main():
     logging.getLogger("aioesphomeapi").setLevel(logging.CRITICAL)
     subprocess.run([sys.executable, "-m", "esphome", "-q", "compile", CONFIG], check=True, stdout=subprocess.DEVNULL)
-    for test, make_ac in TESTS:
+    for test, make_ac, options in TESTS:
         if sys.argv[1:] and test.__name__ not in sys.argv[1:]:
             continue
-        asyncio.run(run(test, make_ac))
+        asyncio.run(run(test, make_ac, options))
         print(f"PASS {test.__name__}", flush=True)
 
 
