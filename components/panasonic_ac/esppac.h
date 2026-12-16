@@ -42,6 +42,7 @@ class PanasonicAC : public Component, public uart::UARTDevice, public climate::C
   void set_eco_switch(switch_::Switch *eco_switch);
   void set_econavi_switch(switch_::Switch *econavi_switch);
   void set_mild_dry_switch(switch_::Switch *mild_dry_switch);
+  void set_heat_8_15_switch(switch_::Switch *heat_8_15_switch);
   void set_current_power_consumption_sensor(sensor::Sensor *current_power_consumption_sensor);
   void set_inside_temperature_sensor(sensor::Sensor *inside_temperature_sensor);
   void set_defrost_sensor(binary_sensor::BinarySensor *defrost_sensor);
@@ -64,6 +65,7 @@ class PanasonicAC : public Component, public uart::UARTDevice, public climate::C
   switch_::Switch *eco_switch_ = nullptr;                       // Switch to toggle eco mode on/off
   switch_::Switch *econavi_switch_ = nullptr;                   // Switch to toggle econavi mode on/off
   switch_::Switch *mild_dry_switch_ = nullptr;                  // Switch to toggle mild dry mode on/off
+  switch_::Switch *heat_8_15_switch_ = nullptr;                 // Switch to toggle 8/15 °C heating on/off
   sensor::Sensor *current_temperature_sensor_ = nullptr;        // Sensor to use for current temperature where AC does not report
   sensor::Sensor *current_power_consumption_sensor_ = nullptr;  // Sensor to store current power consumption from queries
   sensor::Sensor *inside_temperature_sensor_ = nullptr;
@@ -80,6 +82,7 @@ class PanasonicAC : public Component, public uart::UARTDevice, public climate::C
   bool eco_state_ = false;       // Stores the state of eco to prevent duplicate packets
   bool econavi_state_ = false;       // Stores the state of econavi to prevent duplicate packets
   bool mild_dry_state_ = false;  // Stores the state of mild dry to prevent duplicate packets
+  bool heat_8_15_state_ = false;  // Stores the state of 8/15 °C heating to prevent duplicate packets
 
   bool compressor_action_ = false;      // opt-in: derive climate action from the CNT compressor state (byte 12)
   uint8_t operation_state_ = 0x00;      // CNT byte 12 raw: high nibble = mode, bit 0x04 = compressor running
@@ -108,6 +111,7 @@ class PanasonicAC : public Component, public uart::UARTDevice, public climate::C
   void update_eco(bool eco);
   void update_econavi(bool econavi);
   void update_mild_dry(bool mild_dry);
+  void update_heat_8_15(bool heat_8_15);
   void update_current_power_consumption(int16_t power);
   void update_defrost(bool defrost);
   bool has_valid_external_temperature_sensor() const;
@@ -118,6 +122,7 @@ class PanasonicAC : public Component, public uart::UARTDevice, public climate::C
   virtual void on_eco_change(bool eco) = 0;
   virtual void on_econavi_change(bool econavi) = 0;
   virtual void on_mild_dry_change(bool mild_dry) = 0;
+  virtual void on_heat_8_15_change(bool heat_8_15) = 0;
 
   climate::ClimateAction determine_action();
 

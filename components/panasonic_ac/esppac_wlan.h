@@ -36,6 +36,7 @@ class PanasonicACWLAN : public PanasonicAC {
   void on_eco_change(bool eco) override;
   void on_econavi_change(bool eco) override;
   void on_mild_dry_change(bool mild_dry) override;
+  void on_heat_8_15_change(bool heat_8_15) override {}  // CNT only
 
   void setup() override;
   void loop() override;

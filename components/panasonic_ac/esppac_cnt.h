@@ -20,6 +20,14 @@ static const uint32_t MAX_COMMAND_AGE = 300000;    // Drop a command that could 
 static const uint8_t MAX_CONFIRM_POLLS = 5;        // Fast polls after a command while the AC stays silent
 static const size_t MAX_STALE_STATES = 8;          // Upper limit for stale_states_, only reached if polls keep failing
 
+// 8/15 °C heating (frost protection): the AC runs it as Heat + fan 5 + a setpoint below 16 °C. With any other fan
+// speed it silently keeps 16 °C. Values are raw protocol units (0.5 °C).
+static const uint8_t HEAT_8_15_MIN_TEMPERATURE = 8;
+static const uint8_t HEAT_8_15_LIMIT_RAW = 32;    // 16 °C, the normal minimum
+static const uint8_t HEAT_8_15_DEFAULT_RAW = 30;  // 15 °C, the 8/15 maximum, also used when the switch is turned on
+static const uint8_t FAN_5 = 0x70;
+static const uint8_t FAN_AUTO = 0xA0;
+
 enum class ACState {
   Initializing,  // Before first query response is receive
   Ready,         // All done, ready to receive regular packets
@@ -35,6 +43,7 @@ class PanasonicACCNT : public PanasonicAC {
   void on_eco_change(bool eco) override;
   void on_econavi_change(bool eco) override;
   void on_mild_dry_change(bool mild_dry) override;
+  void on_heat_8_15_change(bool heat_8_15) override;
 
   void set_command_retries(uint8_t command_retries) { this->command_retries_ = command_retries; }
 
@@ -47,6 +56,10 @@ class PanasonicACCNT : public PanasonicAC {
 
  protected:
   ACState state_ = ACState::Initializing;  // Stores the internal state of the AC, used during initialization
+
+  climate::ClimateTraits traits() override;
+  uint8_t target_to_raw_(float target) const;
+  void apply_heat_8_15_rules_(bool heat_8_15, bool was_heat_8_15, bool fan_requested);
 
   // uint8_t data[10];
   std::vector<uint8_t> data = std::vector<uint8_t>(10);  // Stores the data received from the AC

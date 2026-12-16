@@ -1,5 +1,6 @@
 #include "esppac_cnt.h"
 #include "esppac_commands_cnt.h"
+#include <algorithm>
 
 #include "esphome/core/log.h"
 
@@ -178,6 +179,16 @@ static bool is_same_state(const std::vector<uint8_t> &a, const std::vector<uint8
   return true;
 }
 
+// 8/15 °C heating is not a flag, it is this combination (verified: the unit's 8/15 LED follows it).
+// Also true while the AC is off, it would resume 8/15 when turned back on.
+static bool has_heat_8_15_settings(const std::vector<uint8_t> &state) {
+  return (state[0] & 0xF0) == 0x40 && state[3] == FAN_5 && state[1] < HEAT_8_15_LIMIT_RAW;
+}
+
+static bool determine_heat_8_15(const std::vector<uint8_t> &state) {
+  return state[0] == 0x44 && has_heat_8_15_settings(state);
+}
+
 static uint16_t determine_power_consumption(uint8_t byte_28, uint8_t byte_29, uint8_t offset) {
   return (uint16_t) (byte_28 + (byte_29 * 256)) - offset;
 }
@@ -269,6 +280,8 @@ void PanasonicACCNT::control(const climate::ClimateCall &call) {
     this->cmd = this->cmd_base_();
   }
 
+  const bool was_heat_8_15 = has_heat_8_15_settings(this->cmd);
+
   if (call.get_mode().has_value()) {
     ESP_LOGV(TAG, "Requested mode change");
 
@@ -299,7 +312,7 @@ void PanasonicACCNT::control(const climate::ClimateCall &call) {
 
   if (call.get_target_temperature().has_value()) {
     ESP_LOGV(TAG, "Requested target temp change to %.2f, %.2f including offset", *call.get_target_temperature(), *call.get_target_temperature() - this->current_temperature_offset_);
-    this->cmd[1] = (*call.get_target_temperature() - this->current_temperature_offset_) / TEMPERATURE_STEP;
+    this->cmd[1] = this->target_to_raw_(*call.get_target_temperature());
   }
 
   if (call.has_custom_fan_mode()) {
@@ -370,6 +383,88 @@ void PanasonicACCNT::control(const climate::ClimateCall &call) {
       ESP_LOGV(TAG, "Unsupported preset requested");
     }
   }
+
+  if (this->heat_8_15_switch_ != nullptr) {
+    // Decide on the setpoint the user sees (incl. offset). Without a new setpoint 8/15 is kept, but never entered.
+    const auto target = call.get_target_temperature();
+    const bool low_target = target.has_value() && *target < MIN_TEMPERATURE;
+    const bool heat = (this->cmd[0] & 0xF0) == 0x40;
+
+    if (low_target && !heat) {
+      ESP_LOGD(TAG, "Setpoints below 16 °C are only supported in Heat, using 16 °C");
+      this->cmd[1] = this->target_to_raw_(MIN_TEMPERATURE);
+    }
+
+    this->apply_heat_8_15_rules_(heat && (target.has_value() ? low_target : was_heat_8_15), was_heat_8_15,
+                                 call.has_custom_fan_mode());
+  }
+}
+
+// Clamped before the cast, with a large offset the result is negative
+uint8_t PanasonicACCNT::target_to_raw_(float target) const {
+  return std::max(0.0f, (target - this->current_temperature_offset_) / TEMPERATURE_STEP);
+}
+
+/*
+ * 8/15 °C heating
+ */
+
+climate::ClimateTraits PanasonicACCNT::traits() {
+  auto traits = PanasonicAC::traits();
+  if (this->heat_8_15_switch_ != nullptr)
+    traits.set_visual_min_temperature(HEAT_8_15_MIN_TEMPERATURE);
+  return traits;
+}
+
+// Keep cmd consistent: a raw setpoint below 16 °C is only sent together with Heat and fan 5. With anything else the AC
+// silently keeps 16 °C, and a later change to fan 5 would enter 8/15.
+void PanasonicACCNT::apply_heat_8_15_rules_(bool heat_8_15, bool was_heat_8_15, bool fan_requested) {
+  if (!heat_8_15) {
+    if (this->cmd[1] < HEAT_8_15_LIMIT_RAW) {
+      ESP_LOGD(TAG, "Raising the setpoint sent to the AC to its normal minimum of 16 °C");
+      this->cmd[1] = HEAT_8_15_LIMIT_RAW;
+    }
+    if (was_heat_8_15 && !fan_requested)
+      this->cmd[3] = FAN_AUTO;  // Leaving 8/15 °C heating, like the remote does
+    return;
+  }
+
+  // 8/15 runs from 8 to 15 °C in half degrees (manual), so 15.5 -> 15
+  this->cmd[1] = std::max<uint8_t>(HEAT_8_15_MIN_TEMPERATURE * 2, std::min(this->cmd[1], HEAT_8_15_DEFAULT_RAW));
+
+  if (this->cmd[3] != FAN_5) {
+    ESP_LOGD(TAG, "8/15 °C heating only works with fan 5, overriding the fan speed");
+    this->cmd[3] = FAN_5;
+  }
+  if ((this->cmd[5] & 0x2F) != 0) {
+    ESP_LOGD(TAG, "8/15 °C heating does not support presets, clearing the preset");
+    this->cmd[5] &= 0xD0;  // Clear preset nibble + Auto Comfort bit
+  }
+}
+
+void PanasonicACCNT::on_heat_8_15_change(bool state) {
+  if (this->state_ != ACState::Ready)
+    return;
+
+  this->heat_8_15_state_ = state;
+
+  if (state == determine_heat_8_15(this->cmd.empty() ? this->cmd_base_() : this->cmd))
+    return;
+
+  if (this->cmd.empty()) {
+    ESP_LOGV(TAG, "Copying data to cmd");
+    this->cmd = this->cmd_base_();
+  }
+
+  if (state) {
+    ESP_LOGV(TAG, "Turning 8/15 °C heating on");
+    this->cmd[0] = 0x44;  // Heat, powered on
+  } else {
+    ESP_LOGV(TAG, "Turning 8/15 °C heating off");
+    this->cmd[1] = HEAT_8_15_LIMIT_RAW;
+  }
+
+  this->apply_heat_8_15_rules_(state, !state, false);
 }
 
 /*
@@ -456,6 +551,7 @@ void PanasonicACCNT::set_data(bool set) {
   this->update_eco(eco);
   this->update_econavi(econavi);
   this->update_mild_dry(mildDry);
+  this->update_heat_8_15(determine_heat_8_15(shown));
 }
 
 /*
