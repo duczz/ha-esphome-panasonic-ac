@@ -32,6 +32,7 @@ An open source alternative for the Panasonic wi-fi adapter that works locally wi
   - [Daily energy consumption (kWh)](#daily-energy-consumption-kwh)
   - [Temperature offsets](#temperature-offsets)
   - [Command verification (CNT)](#command-verification-cnt)
+  - [8/15 °C heating (CNT)](#815-c-heating-cnt)
 - [Hardware installation](#-hardware-installation)
 
 ---
@@ -104,6 +105,7 @@ Works on the ESP8266 but **ESP32 is preferred** for the multiple hardware serial
 | ----------- | ------------ | ------------- | ------ |
 | CS-E12QKEW  | multi-split  | CN-CNT / `cnt` | Maintainer |
 | CS-Z35CKEW  | CU-Z35CKE    | CN-CNT / `cnt` | [@mtm-scorpion in #2](https://github.com/duczz/ha-esphome-panasonic-ac/issues/2#issuecomment-7443298757) |
+| CS-NZ25YKE-1 | –           | CN-CNT / `cnt` | [@niklas2233 in #7](https://github.com/duczz/ha-esphome-panasonic-ac/pull/7) (incl. 8/15 °C heating) |
 | CS-Z35ZKEW  | CU-Z35ZKE    | CN-WLAN / `wlan` | [@jonasf21](https://github.com/jonasf21) |
 
 This list is not exhaustive. If your model works (or doesn't), please open an issue.
@@ -360,6 +362,29 @@ If a single setting always ends in `giving up`, the AC probably does not support
 While a command is unconfirmed, the swing selects and the switches keep showing the requested state. Set `command_retries: 0` to turn all of this off.
 
 Verified on a Panasonic CS-Z50UFEAW (outdoor unit CU-Z50UBEA) with fan, vertical swing, nanoeX and preset changes. Other models may report some settings differently.
+
+### 8/15 °C heating (CNT)
+
+Some Panasonic model ranges can heat to 8–15 °C to keep a room frost-free (check your remote or manual for an 8/15 button). On the CN-CNT bus this is not a separate setting: the AC runs it as Heat + fan `5` + a setpoint below 16 °C. Only enable it on units that have it.
+
+```yaml
+climate:
+  - platform: panasonic_ac
+    type: cnt
+    heat_8_15_switch:
+      name: "Heat 8-15"
+```
+
+There are two ways to use it in Home Assistant, from the dashboard or in any automation:
+
+- **Turn on the switch:** Heat, fan `5`, 15 °C. Turning it off goes back to 16 °C and fan Automatic.
+- **Set a target temperature below 16 °C in Heat**, e.g. with `climate.set_temperature`. The thermostat goes down to 8 °C in steps of 0.5 °C, and 15.5 °C becomes 15 °C.
+
+> [!WARNING]
+> - **The fan runs at its maximum speed** while 8/15 is on and is as loud as fan `5`.
+> - **A setpoint below 16 °C in Heat always enters 8/15**, also when an automation sets it. With the switch configured, an automation that sets e.g. 14 °C at night turns the fan to maximum.
+
+While 8/15 is on, fan and preset changes are reverted (logged at `DEBUG`). In other modes a setpoint below 16 °C is raised to 16 °C. The switch also follows 8/15 set with the IR remote. Verified on a Panasonic CS-NZ25YKE-1.
 
 ---
 

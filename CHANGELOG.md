@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [2.6.6] – 2026-12-16
+
+8/15 °C frost protection heating for CN-CNT, and support for CN-WLAN units that answer the DNSK-P11 protocol differently (first confirmed: CS-Z35ZKEW). **CN-WLAN:** set commands now send the 16-bit form `02 xx` for keys below `0x80` (target temperature, nanoeX, presets). This matches the poll command and was verified on a CS-Z35ZKEW, but not yet on a unit that worked with the old form. If target temperature, nanoeX or presets stop working on your CN-WLAN unit, please open an issue with a `VERBOSE` log.
 
 ### ✨ New Features
 
@@ -32,7 +34,15 @@
 - **CN-WLAN Log Messages** — Dropped packets log their header byte, query responses their type and length, unknown report fields their key and value. Report fields that are polled but not decoded yet (`0x21`, `0x32`, `0x34`, `0x35`, `0xBB`, `0xBE`) are logged at `VERBOSE` instead of as a warning.
 - **CN-WLAN Resend Guard** — `handle_resend()` only resends if a command was sent before.
 - **CN-WLAN: Rejected Commands Are Logged** — When the AC answers a command with a status other than `00` (a CS-Z35ZKEW answers `03` for a key it does not know and does not apply it), `AC did not accept the command (status ..)` is logged as a warning.
+- **CN-CNT: Target Temperature Clamped Before Conversion** — The raw setpoint sent to the AC is limited to at least 0 before it is converted, with or without `heat_8_15_switch`. Only matters with a `current_temperature_offset` above 8, where a low setpoint used to give an undefined value.
 - **CN-WLAN: Packets Without a Known Answer** — `00 4A` and `00 4C`, which a CS-Z35ZKEW sends after every command and after the handshake, are logged at `DEBUG` instead of as unknown packets. `Correcting shifted rx counter` is logged at `DEBUG` too: it is expected after such a packet, and answers carry the AC's counter now.
+
+### 📖 Documentation
+
+- **8/15 °C Heating** — New README section with the configuration, the two ways to use it in Home Assistant and a warning about the fan speed and automations.
+- **Reported Working Models** — New table in the README with the models users confirmed: CS-E12QKEW, CS-Z35CKEW / CU-Z35CKE and CS-NZ25YKE-1 (CN-CNT), CS-Z35ZKEW / CU-Z35ZKE (CN-WLAN).
+- **ESP32-C3 Wi-Fi Hint** — `README.CZTACG1.md` explains `wifi: output_power` for ESP32-C3 boards that do not connect when powered from CN-CNT.
+- **Quick Links** — Links to installation, configuration, examples and changelog below the README intro.
 
 ## [2.6.5] – 2026-11-25
 
