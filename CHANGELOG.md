@@ -6,6 +6,32 @@
 
 - **`heat_8_15_switch` (CNT)** — Optional switch for 8/15 °C heating (frost protection). On the CN-CNT bus this is not a separate flag: the AC runs it as Heat + fan 5 + a setpoint of 8–15 °C, and with any other fan speed it silently keeps 16 °C. Turning the switch on sends Heat, fan 5 and 15 °C (a setpoint already below 16 °C is kept, 15.5 °C becomes 15 °C), turning it off sends 16 °C and fan Automatic. With the switch configured the thermostat minimum is 8 °C: a setpoint below 16 °C in Heat enters 8/15, in other modes it is raised to 16 °C. With `current_temperature_offset` the setpoint shown in Home Assistant decides. Fan and preset changes are reverted while 8/15 is on, with a log line at `DEBUG`. The switch also follows 8/15 set with the IR remote. Without `heat_8_15_switch` nothing changes. Only enable it on units that have 8/15 °C heating (it depends on the model range, see your remote or manual). Verified on a Panasonic CS-NZ25YKE-1: the unit's 8/15 LED follows the switch in both directions.
 
+- **CN-WLAN: Units That Answer Differently** — Some CN-WLAN units answer the DNSK-P11 protocol differently from the units this component was written against, so the handshake never finished or the AC state was never read. These answers are now understood, ported from [bl0ckstat/esphome-panasonic-ac](https://github.com/bl0ckstat/esphome-panasonic-ac) (tested there on CS-RU12YKA, CS-RU18YKA and CS-RU24YKA):
+  - packets starting with `0x3A` instead of `0x5A`,
+  - answers of type `0x90 …` instead of `0x10 …` (query response `90 C9`, command ack `90 88`, report `90 0A`),
+  - query responses longer than 125 bytes. They are only used if every field sits at the offset it is read from, otherwise they are dropped with `Ignoring query response, field 0x.. is not at offset ..`,
+  - pings of type `11 01`, and pings during the handshake,
+  - telemetry packets (`11 03`), ignored at `VERBOSE` instead of logged as unknown.
+
+  Every packet still has to pass the checksum. **Affected:** CN-WLAN units that send these answers, nothing changes for the others. Checked against a simulated AC (`tests/test_wlan_variants.py`), not yet on real hardware.
+
+### 🐛 Bug Fixes
+
+- **CN-WLAN: Handshake Answers Longer Than 256 Bytes** — Some units answer handshake 10 with a long list of their features, 297 bytes on one unit. The receive buffer was capped at 256 bytes, so the packet was cleared halfway (`Receive buffer overflow, clearing`) and handshake 10 was repeated until the component was marked as failed. The cap is now 1024 bytes, and packets are read by their length field: a busy loop no longer cuts a packet in two, and packets that arrive back to back are handled one after the other. Long packets are logged in lines of 64 bytes at `VERBOSE`, a single log line was cut off before. **Affected:** CN-WLAN units with a long feature list.
+- **CN-WLAN: Sync Packets Made the Handshake Fail** — Every sync packet (`66 …`) moved the handshake deadline 10 s closer, so two of them during the handshake marked the component as failed within a second. A sync packet now only starts a handshake that is still waiting. **Affected:** CN-WLAN units that answer the handshake with sync packets, seen after the ESP restarted while the AC still held the old session.
+- **CN-WLAN: Report Fields After a Long Value Were Misread** — The report parser took every value as 1 byte long. A field with a longer value (`0x86`, 46 bytes on a CS-Z35ZKEW) shifted all following fields, which were then read from the wrong bytes (`Report has unknown field 0x00: 0x01`), so a real change in the same report could be missed or a wrong one applied. Fields are now read by their length byte.
+- **CN-WLAN: Answers Carry the Counter of the Packet They Answer** — As with the original adapter. Before, a packet the component does not answer (a CS-Z35ZKEW sends `00 4C` after the handshake) shifted the counter of the following answers, and the AC sent its next report again.
+- **CN-WLAN: Outside Temperature `0x7E`** — Logged as not available at `VERBOSE` instead of an out of range warning on every poll. A CS-Z35ZKEW reports it while it is off.
+- **CN-WLAN: Handshake Is Retried** — When the handshake does not finish within 30 s, it starts over after a 10 s pause instead of marking the component as failed until the next reboot. The component shows a warning until the handshake succeeds.
+- **CN-WLAN: Keys Below `0x80` Are Sent as `02 xx`** — Keys are 16 bit: the byte before the key is `0x02` for keys below `0x80` (target temperature `02 31`, nanoeX `02 33`, presets `02 34`/`02 35`) and `0x00` for the others, as in the poll command, in the original adapter's poll and in the key list a CS-Z35ZKEW sends during the handshake. Set commands sent `0x00` for all of them. A CS-Z35ZKEW rejects `00 33`, so nanoeX could not be switched there. bl0ckstat/esphome-panasonic-ac sent `0x02` only when the target temperature was the first value of the command. **Affected:** all CN-WLAN setups, this is the one change in what is sent to the AC. Verified on a CS-Z35ZKEW for the target temperature and nanoeX.
+
+### 🔧 Code Quality
+
+- **CN-WLAN Log Messages** — Dropped packets log their header byte, query responses their type and length, unknown report fields their key and value. Report fields that are polled but not decoded yet (`0x21`, `0x32`, `0x34`, `0x35`, `0xBB`, `0xBE`) are logged at `VERBOSE` instead of as a warning.
+- **CN-WLAN Resend Guard** — `handle_resend()` only resends if a command was sent before.
+- **CN-WLAN: Rejected Commands Are Logged** — When the AC answers a command with a status other than `00` (a CS-Z35ZKEW answers `03` for a key it does not know and does not apply it), `AC did not accept the command (status ..)` is logged as a warning.
+- **CN-WLAN: Packets Without a Known Answer** — `00 4A` and `00 4C`, which a CS-Z35ZKEW sends after every command and after the handshake, are logged at `DEBUG` instead of as unknown packets. `Correcting shifted rx counter` is logged at `DEBUG` too: it is expected after such a packet, and answers carry the AC's counter now.
+
 ## [2.6.5] – 2026-11-25
 
 A release for CN-CNT setups (CZ-TACG1): command confirmation with automatic resend, plus several bug fixes. WLAN (DNSK-P11) is unaffected.

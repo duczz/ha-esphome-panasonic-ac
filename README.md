@@ -104,8 +104,11 @@ Works on the ESP8266 but **ESP32 is preferred** for the multiple hardware serial
 | ----------- | ------------ | ------------- | ------ |
 | CS-E12QKEW  | multi-split  | CN-CNT / `cnt` | Maintainer |
 | CS-Z35CKEW  | CU-Z35CKE    | CN-CNT / `cnt` | [@mtm-scorpion in #2](https://github.com/duczz/ha-esphome-panasonic-ac/issues/2#issuecomment-7443298757) |
+| CS-Z35ZKEW  | CU-Z35ZKE    | CN-WLAN / `wlan` | [@jonasf21](https://github.com/jonasf21) |
 
 This list is not exhaustive. If your model works (or doesn't), please open an issue.
+
+Some CN-WLAN units answer the DNSK-P11 protocol slightly differently (header `0x3A`, packet types `0x90 …`, query responses longer than 125 bytes, handshake answers longer than 256 bytes, extra ping and telemetry packets). These answers are understood as well. They were found by [bl0ckstat/esphome-panasonic-ac](https://github.com/bl0ckstat/esphome-panasonic-ac) on CS-RU12YKA, CS-RU18YKA and CS-RU24YKA units.
 
 ---
 
