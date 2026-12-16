@@ -4,7 +4,8 @@ Covers the answers some units send instead of the ones the component was written
 0x90 packet types, query responses that are not 125 bytes long, 0x11 pings and telemetry), packets that are
 longer than 256 bytes or arrive back to back, report fields with long values, answers to packets after one
 that was not answered, sync packets during the handshake, the retry of a handshake that did not finish, and the
-layout of the set command.
+layout of the set command, a switch or select reverted before the late report of a command, and the presets
+CN-WLAN offers.
 
 Needs a venv with ESPHome (aioesphomeapi comes with it) on Linux or macOS:
 
@@ -122,6 +123,7 @@ class FakeAC:
         self.after_handshake_15 = []  # (t1, t2, payload) the AC sends on its own after handshake 15
         self.after_command = []  # (t1, t2, payload) the AC sends on its own after acknowledging a command
         self.rejected = []  # Set commands the AC did not accept
+        self.report_delay = 0  # Seconds between the ack of a command and its report (about 1.4 s on a CS-Z35ZKEW)
         self.report_counters = []  # Counter of every report we sent
         self.unexpected = []
         self.next_write = 0
@@ -209,7 +211,11 @@ class FakeAC:
             self.answer(p, self.variant["type"], 0x88)
             for packet in self.after_command:
                 self.unsolicited(*packet)
-            self.unsolicited(self.variant["type"], 0x0A, data_payload(pairs))
+            report = (self.variant["type"], 0x0A, data_payload(pairs))
+            if self.report_delay:
+                asyncio.get_running_loop().call_later(self.report_delay, self.unsolicited, *report)
+            else:
+                self.unsolicited(*report)
         else:
             self.unexpected.append(p)
 
@@ -232,6 +238,7 @@ class Device:
         )
         entities = (await self.client.list_entities_services())[0]
         self.keys = {e.name: e.key for e in entities}
+        self.entities = {e.name: e for e in entities}
         self.states = {}
         self.client.subscribe_states(lambda s: self.states.__setitem__(s.key, s))
         # Sync packet: starts the handshake now instead of 10 s after boot
@@ -312,6 +319,8 @@ async def nanoex_and_preset(d):
 
 async def standard_unit(d):
     assert_start_state(d)
+    # Auto Comfort is only implemented for CN-CNT
+    assert list(d.entities["AC"].supported_custom_presets) == ["Normal", "Powerful", "Quiet"]
     d.ac.unsolicited(0x01, 0x01)  # Ping
     await asyncio.sleep(0.3)
     assert d.ac.count(0x01, 0x81) == 1
@@ -397,6 +406,25 @@ async def cs_z35zkew_boot(d):
     assert d.count("AC did not accept the command (status 03)") == 1
 
 
+async def revert_before_report(d):
+    # The report of a command comes late, reverting a switch or select before it must still be sent
+    d.client.switch_command(d.keys["NanoeX"], True)
+    await asyncio.sleep(0.3)
+    d.client.switch_command(d.keys["NanoeX"], False)
+    await asyncio.sleep(2.5)
+    assert [s[14] for s in d.ac.sets] == [0x45, 0x42]
+    assert d.ac.state[0x33] == 0x42
+    assert not d.states[d.keys["NanoeX"]].state
+
+    d.client.select_command(d.keys["Vertical swing"], "up")
+    await asyncio.sleep(0.3)
+    d.client.select_command(d.keys["Vertical swing"], "center")
+    await asyncio.sleep(2.5)
+    assert [s[14] for s in d.ac.sets[2:]] == [0x41, 0x43]
+    assert d.ac.state[0xA4] == 0x43
+    assert d.states[d.keys["Vertical swing"]].state == "center"
+
+
 async def handshake_retry(d):
     assert d.count("Handshake did not finish, starting over") == 1
     assert_start_state(d)
@@ -428,6 +456,7 @@ TESTS = [
         ),
         {"allowed": ("Correcting shifted",)},
     ),
+    (revert_before_report, lambda: configured(FakeAC(STANDARD), report_delay=1.4), {}),
     # Silent until after the first handshake gave up, about 20 s after the start
     (
         handshake_retry,

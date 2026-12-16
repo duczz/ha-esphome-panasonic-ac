@@ -35,3 +35,5 @@ climate:
       name: Outside
     nanoex_switch:
       name: NanoeX
+    vertical_swing_select:
+      name: Vertical swing

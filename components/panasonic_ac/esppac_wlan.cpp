@@ -22,6 +22,7 @@ static size_t complete_packet_length(const std::vector<uint8_t> &buffer) {
 
 void PanasonicACWLAN::setup() {
   PanasonicAC::setup();
+  this->set_supported_custom_presets({"Normal", "Powerful", "Quiet"});  // Auto Comfort is only implemented for CN-CNT
 
   ESP_LOGD(TAG, "Using DNSK-P11 protocol via CN-WLAN");
 }
@@ -875,6 +876,9 @@ void PanasonicACWLAN::on_vertical_swing_change(const StringRef& swing) {
 
   ESP_LOGD(TAG, "Setting vertical swing position");
 
+  // Remember the request: the AC reports it only after a while, reverting it before that must not be ignored
+  this->vertical_swing_state_ = this->vertical_swing_select_->active_index().value_or(~0UL);
+
   if (swing == "down")
     set_value(0xA4, 0x42);
   else if (swing == "down_center")
@@ -895,6 +899,9 @@ void PanasonicACWLAN::on_horizontal_swing_change(const StringRef &swing) {
 
   ESP_LOGD(TAG, "Setting horizontal swing position");
 
+  // Remember the request: the AC reports it only after a while, reverting it before that must not be ignored
+  this->horizontal_swing_state_ = this->horizontal_swing_select_->active_index().value_or(~0UL);
+
   if (swing == "left")
     set_value(0xA5, 0x42);
   else if (swing == "left_center")
@@ -912,6 +919,8 @@ void PanasonicACWLAN::on_horizontal_swing_change(const StringRef &swing) {
 void PanasonicACWLAN::on_nanoex_change(bool state) {
   if (this->state_ != ACState::Ready)
     return;
+
+  this->nanoex_state_ = state;  // Remember the request, so reverting it before the AC reports it is not ignored
 
   if (state) {
     ESP_LOGV(TAG, "Turning nanoex on");
