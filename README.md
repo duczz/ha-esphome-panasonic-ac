@@ -116,7 +116,7 @@ Some CN-WLAN units answer the DNSK-P11 protocol slightly differently (header `0x
 
 ## 📦 Requirements
 
-* ESP32 (or ESP8266) ([supported by ESPHome](https://esphome.io/#devices))
+* ESP32 (or ESP8266) ([supported by ESPHome](https://esphome.io/#devices)), tested with ESP32-C3-DevKitM-1 on CN-CNT
 * 5V to 3.3V bi-directional Logic Converter (minimum 2 channels, available as pre-soldered prototyping boards)
 * Female-Female Jumper cables
 * Soldering iron
