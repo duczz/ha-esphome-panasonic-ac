@@ -14,6 +14,7 @@ import pty
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import tty
 
@@ -81,10 +82,16 @@ class FakeAC:
 
 
 class Device:
+    def __init__(self, home=None):
+        self.home = home or tempfile.mkdtemp()  # The host platform stores preferences there
+
     async def start(self):
         self.ac = FakeAC()
         self.process = subprocess.Popen(
-            [BINARY], env={**os.environ, "AC_PORT": self.ac.port}, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT
+            [BINARY],
+            env={**os.environ, "AC_PORT": self.ac.port, "HOME": self.home},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
         )
         self.client = APIClient("127.0.0.1", 16053, None)
         for _ in range(50):

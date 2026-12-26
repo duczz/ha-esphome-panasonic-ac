@@ -1,0 +1,80 @@
+# Runs the component on the ESPHome host platform, see test_cnt_entities.py
+esphome:
+  name: cnt-entities-test
+  on_boot:
+    priority: 1100  # Before the UART opens its port
+    then:
+      - lambda: id(ac_uart).set_name(getenv("AC_PORT"));
+
+host:
+
+preferences:
+  flash_write_interval: 1s
+
+logger:
+  level: VERBOSE
+
+api:
+  port: 16053
+  reboot_timeout: 0s
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [panasonic_ac]
+
+uart:
+  id: ac_uart
+  port: /dev/null  # Replaced in on_boot
+  baud_rate: 9600
+  parity: EVEN
+
+time:
+  - platform: host
+
+number:
+  - platform: template
+    name: External
+    optimistic: true
+    min_value: 0
+    max_value: 50
+    step: 0.5
+    initial_value: 19.5
+    on_value:
+      - sensor.template.publish:
+          id: external
+          state: !lambda "return x;"
+
+sensor:
+  - platform: template
+    id: external
+    internal: true
+  - platform: total_daily_energy
+    name: Energy
+    power_id: power
+    unit_of_measurement: Wh
+    accuracy_decimals: 4
+
+climate:
+  - platform: panasonic_ac
+    type: cnt
+    name: AC
+    horizontal_swing_select:
+      name: Horizontal
+    inside_temperature:
+      name: Inside
+      filters:
+        - throttle: 7s  # Drops the poll 5 s after the first one, a later unchanged one has to get through
+    outside_temperature:
+      name: Outside
+      filters:
+        - offset: 2
+    current_temperature_sensor: external
+    current_temperature_offset_number:
+      name: Offset
+    current_power_consumption:
+      id: power
+      name: Power
+    connection_sensor:
+      name: Connection

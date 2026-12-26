@@ -37,3 +37,9 @@ climate:
       name: NanoeX
     vertical_swing_select:
       name: Vertical swing
+    horizontal_swing_select:
+      name: Horizontal swing
+    current_temperature_offset_number:
+      name: Offset
+    connection_sensor:
+      name: Connection

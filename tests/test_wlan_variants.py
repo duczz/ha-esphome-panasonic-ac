@@ -4,8 +4,8 @@ Covers the answers some units send instead of the ones the component was written
 0x90 packet types, query responses that are not 125 bytes long, 0x11 pings and telemetry), packets that are
 longer than 256 bytes or arrive back to back, report fields with long values, answers to packets after one
 that was not answered, sync packets during the handshake, the retry of a handshake that did not finish, and the
-layout of the set command, a switch or select reverted before the late report of a command, and the presets
-CN-WLAN offers.
+layout of the set command, commands the AC misses, rejects or answers late, an AC that restarts, a switch or
+select reverted before the late report of a command, and the presets CN-WLAN offers.
 
 Needs a venv with ESPHome (aioesphomeapi comes with it) on Linux or macOS:
 
@@ -22,9 +22,10 @@ import pty
 import re
 import subprocess
 import sys
+import tempfile
 import tty
 
-from aioesphomeapi import APIClient, ClimateMode, LogLevel
+from aioesphomeapi import APIClient, ClimateAction, ClimateMode, LogLevel
 
 CONFIG = Path(__file__).parent / "wlan_variants.yaml"
 BINARY = Path(__file__).parent / ".esphome/build/wlan-variants-test/.pioenvs/wlan-variants-test/program"
@@ -122,6 +123,10 @@ class FakeAC:
         self.silent_until = 0  # Ignore the ESP until this time (loop time)
         self.after_handshake_15 = []  # (t1, t2, payload) the AC sends on its own after handshake 15
         self.after_command = []  # (t1, t2, payload) the AC sends on its own after acknowledging a command
+        self.answer_delay = 0  # Seconds until a set command is answered
+        self.lose = 0  # Ignore that many set commands
+        self.reject = False  # Accept no set command
+        self.no_session = False  # The AC restarted: ignore everything until a new handshake starts
         self.rejected = []  # Set commands the AC did not accept
         self.report_delay = 0  # Seconds between the ack of a command and its report (about 1.4 s on a CS-Z35ZKEW)
         self.report_counters = []  # Counter of every report we sent
@@ -163,6 +168,16 @@ class FakeAC:
 
     def handle(self, p):
         kind = (p[2], p[3])
+        if self.no_session:
+            if kind != (0x00, 0x06):
+                return
+            self.no_session = False
+        if kind == (0x10, 0x08) and self.handshake_13 and self.lose:
+            self.lose -= 1
+            return
+        if kind == (0x10, 0x08) and self.handshake_13 and self.answer_delay:
+            asyncio.get_running_loop().call_later(self.answer_delay, self.handle_set, p)
+            return
         if kind == (0x00, 0x09) and self.sync_answers > 0:
             self.sync_answers -= 1
             self.send(SYNC_ANSWER)
@@ -200,31 +215,40 @@ class FakeAC:
                 query_payload(self.state, self.variant["query_length"], self.query_keys),
             )
         elif kind == (0x10, 0x08):  # Set command
-            pairs = [(p[12 + 4 * i], p[14 + 4 * i]) for i in range(p[10])]
-            self.sets.append(p)
-            # Like a CS-Z35ZKEW: a key with the wrong first byte is not known, the command is answered with status 3
-            if any(p[11 + 4 * i] != (0x02 if key < 0x80 else 0x00) for i, (key, _) in enumerate(pairs)):
-                self.rejected.append(p)
-                self.answer(p, self.variant["type"], 0x88, [0x03, *p[7:-1]])
-                return
-            self.state.update(pairs)
-            self.answer(p, self.variant["type"], 0x88)
-            for packet in self.after_command:
-                self.unsolicited(*packet)
-            report = (self.variant["type"], 0x0A, data_payload(pairs))
-            if self.report_delay:
-                asyncio.get_running_loop().call_later(self.report_delay, self.unsolicited, *report)
-            else:
-                self.unsolicited(*report)
+            self.handle_set(p)
         else:
             self.unexpected.append(p)
 
+    def handle_set(self, p):
+        pairs = [(p[12 + 4 * i], p[14 + 4 * i]) for i in range(p[10])]
+        self.sets.append(p)
+        # Like a CS-Z35ZKEW: a key with the wrong first byte is not known, the command is answered with status 3
+        if self.reject or any(p[11 + 4 * i] != (0x02 if key < 0x80 else 0x00) for i, (key, _) in enumerate(pairs)):
+            self.rejected.append(p)
+            self.answer(p, self.variant["type"], 0x88, [0x03, *p[7:-1]])
+            return
+        self.state.update(pairs)
+        self.answer(p, self.variant["type"], 0x88)
+        for packet in self.after_command:
+            self.unsolicited(*packet)
+        report = (self.variant["type"], 0x0A, data_payload(pairs))
+        if self.report_delay:
+            asyncio.get_running_loop().call_later(self.report_delay, self.unsolicited, *report)
+        else:
+            self.unsolicited(*report)
+
 
 class Device:
+    def __init__(self, home=None):
+        self.home = home or tempfile.mkdtemp()  # The host platform stores preferences there
+
     async def start(self, ac, wait=25):
         self.ac = ac
         self.process = subprocess.Popen(
-            [BINARY], env={**os.environ, "AC_PORT": self.ac.port}, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT
+            [BINARY],
+            env={**os.environ, "AC_PORT": self.ac.port, "HOME": self.home},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
         )
         self.client = APIClient("127.0.0.1", 16054, None)
         for _ in range(50):
@@ -273,6 +297,7 @@ class Device:
 def assert_start_state(d):
     assert d.count("initialized") == 1
     assert d.climate.mode == ClimateMode.HEAT
+    assert d.climate.action == ClimateAction.HEATING  # 21 °C inside, set by the poll and not only by a report
     assert d.climate.target_temperature == 22
     assert d.climate.current_temperature == 21
     assert d.climate.custom_fan_mode == "3"
@@ -321,6 +346,9 @@ async def standard_unit(d):
     assert_start_state(d)
     # Auto Comfort is only implemented for CN-CNT
     assert list(d.entities["AC"].supported_custom_presets) == ["Normal", "Powerful", "Quiet"]
+    # CN-WLAN has no value for "auto" and "swing"
+    assert list(d.entities["Horizontal swing"].options) == ["left", "left_center", "center", "right_center", "right"]
+    assert list(d.entities["Vertical swing"].options) == ["up", "up_center", "center", "down_center", "down"]
     d.ac.unsolicited(0x01, 0x01)  # Ping
     await asyncio.sleep(0.3)
     assert d.ac.count(0x01, 0x81) == 1
@@ -386,7 +414,7 @@ async def cs_z35zkew_boot(d):
 
     # A field after a long one is read from the right place
     d.ac.unsolicited(0x10, 0x0A, data_payload([LONG_FIELD, (0x31, 50)]))
-    await asyncio.sleep(0.4)
+    await asyncio.sleep(1)
     assert d.climate.target_temperature == 25
     assert d.count("Report has unknown field") == 0
     assert report_ack_counters(d) == d.ac.report_counters
@@ -425,6 +453,119 @@ async def revert_before_report(d):
     assert d.states[d.keys["Vertical swing"]].state == "center"
 
 
+async def lost_command(d):
+    d.client.climate_command(d.keys["AC"], target_temperature=24)
+    await asyncio.sleep(0.6)  # The last packet is the ack of the report now
+    received = len(d.ac.received)
+    d.ac.lose = 1
+    d.client.climate_command(d.keys["AC"], target_temperature=26)
+    await asyncio.sleep(0.1)
+    d.ac.unsolicited(0x01, 0x01)  # A ping is no answer to the command
+    d.client.climate_command(d.keys["AC"], custom_fan_mode="4")  # Waits for the answer to the first one
+    d.client.climate_command(d.keys["AC"], custom_fan_mode="5")  # Replaces it
+    await asyncio.sleep(2)
+    sets = [p for p in d.ac.received[received:] if p[2] == 0x10 and p[3] == 0x08]
+    assert len(sets) == 3
+    assert sets[0] == sets[1]  # The same packet again
+    assert d.ac.state[0x31] == 52 and d.ac.state[0xA0] == 0x36
+    assert d.climate.target_temperature == 26 and d.climate.custom_fan_mode == "5"
+
+
+async def slow_answers(d):
+    received = len(d.ac.received)
+    d.ac.answer_delay = 0.75  # Longer than RESPONSE_TIMEOUT: the first command is sent and answered twice
+    d.client.climate_command(d.keys["AC"], target_temperature=24)
+    await asyncio.sleep(0.1)
+    d.client.climate_command(d.keys["AC"], custom_fan_mode="5")  # Waits for the first answer
+    while len(sets := [p for p in d.ac.received[received:] if p[2] == 0x10 and p[3] == 0x08]) < 2:
+        await asyncio.sleep(0.01)
+    d.ac.lose = 1  # The fan command gets lost, the second answer to the first command arrives after it
+    await asyncio.sleep(4)
+    sets = [p for p in d.ac.received[received:] if p[2] == 0x10 and p[3] == 0x08]
+    assert sets[0] == sets[1] and sets[2] == sets[3] and sets[2] != sets[1]
+    assert d.ac.lose == 0 and d.ac.state[0xA0] == 0x36
+    assert d.climate.target_temperature == 24 and d.climate.custom_fan_mode == "5"
+
+
+async def command_never_answered(d):
+    received = len(d.ac.received)
+    d.ac.lose = 1000
+    d.client.climate_command(d.keys["AC"], mode=ClimateMode.COOL)
+    await asyncio.sleep(4)
+    kinds = [(p[2], p[3]) for p in d.ac.received[received:]]
+    assert kinds == [(0x10, 0x08)] * 4 + [(0x10, 0x09)]
+    assert d.count("giving up") == 1
+    assert d.climate.mode == ClimateMode.HEAT  # The real state again
+
+
+async def rejected_command(d):
+    d.ac.reject = True
+    d.client.climate_command(d.keys["AC"], mode=ClimateMode.COOL)
+    d.client.switch_command(d.keys["NanoeX"], True)
+    await asyncio.sleep(1.5)
+    assert len(d.ac.rejected) == 2
+    assert d.climate.mode == ClimateMode.HEAT
+    assert not d.states[d.keys["NanoeX"]].state
+
+
+async def ac_restart(d):
+    d.ac.no_session = True
+    d.ac.send(bytes([0x66, 0x08, 0x00, 0x01, 0x01, 0x90]))
+    await asyncio.sleep(11.5)
+    assert d.count("starting the handshake over") == 1
+    assert not d.states[d.keys["Connection"]].state
+    assert not d.ac.no_session
+    await asyncio.sleep(14)
+    assert d.count("initialized") == 2
+    assert d.states[d.keys["Connection"]].state
+    d.client.climate_command(d.keys["AC"], target_temperature=24)
+    await asyncio.sleep(0.6)
+    assert d.ac.state[0x31] == 48
+
+
+async def sync_with_session(d):
+    # A sync packet alone does not end a working session
+    d.ac.send(SYNC_ANSWER)
+    await asyncio.sleep(4)
+    assert d.ac.count(0x00, 0x09) == 1
+    assert d.ac.count(0x10, 0x09) == 2
+
+
+async def setpoint_limits(d):
+    for offset, target, raw in ((3, 16, 32), (-5, 30, 60), (0, (73 - 32) / 1.8, 46)):
+        d.client.number_command(d.keys["Offset"], offset)
+        await asyncio.sleep(0.2)
+        d.client.climate_command(d.keys["AC"], target_temperature=target)
+        await asyncio.sleep(0.6)
+        assert d.ac.state[0x31] == raw, (offset, target, d.ac.state[0x31])
+
+
+async def short_silence(d):
+    # The AC misses a few polls, the session goes on
+    d.ac.send(SYNC_ANSWER)
+    d.ac.silent_until = asyncio.get_running_loop().time() + 5
+    await asyncio.sleep(7)
+    assert d.count("starting the handshake over") == 0
+    assert d.ac.count(0x00, 0x09) == 1
+
+
+async def power_reports(d):
+    d.ac.unsolicited(0x10, 0x0A, data_payload([(0x80, 0x31), (0xB0, 0x43)]))
+    await asyncio.sleep(0.3)
+    assert d.climate.mode == ClimateMode.OFF and d.climate.action == ClimateAction.OFF
+    d.ac.unsolicited(0x10, 0x0A, data_payload([(0x80, 0x30)]))
+    await asyncio.sleep(0.5)
+    assert d.climate.mode == ClimateMode.HEAT and d.climate.action == ClimateAction.HEATING
+
+
+async def command_during_handshake(d):
+    assert d.count("initialized") == 0
+    d.client.climate_command(d.keys["AC"], target_temperature=24)
+    await asyncio.sleep(0.3)
+    assert d.count("Not connected to the AC yet") == 1
+    assert not d.ac.sets
+
+
 async def handshake_retry(d):
     assert d.count("Handshake did not finish, starting over") == 1
     assert_start_state(d)
@@ -457,6 +598,16 @@ TESTS = [
         {"allowed": ("Correcting shifted",)},
     ),
     (revert_before_report, lambda: configured(FakeAC(STANDARD), report_delay=1.4), {}),
+    (lost_command, lambda: FakeAC(STANDARD), {"allowed": ("Resending",)}),
+    (slow_answers, lambda: FakeAC(STANDARD), {"allowed": ("Resending",)}),
+    (command_never_answered, lambda: FakeAC(STANDARD), {"allowed": ("Resending",)}),
+    (rejected_command, lambda: FakeAC(STANDARD), {}),
+    (ac_restart, lambda: FakeAC(STANDARD), {"allowed": ("Resending", "Correcting shifted")}),
+    (sync_with_session, lambda: FakeAC(STANDARD), {}),
+    (short_silence, lambda: FakeAC(STANDARD), {"allowed": ("Resending",)}),
+    (setpoint_limits, lambda: FakeAC(STANDARD), {}),
+    (power_reports, lambda: FakeAC(STANDARD), {}),
+    (command_during_handshake, lambda: FakeAC(STANDARD), {"wait": 5}),
     # Silent until after the first handshake gave up, about 20 s after the start
     (
         handshake_retry,

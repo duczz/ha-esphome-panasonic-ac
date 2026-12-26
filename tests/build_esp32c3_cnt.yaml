@@ -1,0 +1,58 @@
+# Build test for a real board, run by the CI
+esphome:
+  name: build-esp32c3-cnt
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+logger:
+  level: VERY_VERBOSE  # Compiles the ESP_LOGV lines as well
+  baud_rate: 0
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [panasonic_ac]
+
+uart:
+  tx_pin: GPIO21
+  rx_pin: GPIO20
+  baud_rate: 9600
+  parity: EVEN
+
+climate:
+  - platform: panasonic_ac
+    type: cnt
+    name: AC
+    horizontal_swing_select:
+      name: Horizontal
+    vertical_swing_select:
+      name: Vertical
+    inside_temperature:
+      name: Inside
+    outside_temperature:
+      name: Outside
+    defrost_sensor:
+      name: Defrost
+    connection_sensor:
+      name: Connection
+    nanoex_switch:
+      name: nanoeX
+    current_temperature_offset_number:
+      name: Inside Offset
+    outside_temperature_offset_number:
+      name: Outside Offset
+    eco_switch:
+      name: Eco
+    econavi_switch:
+      name: Econavi
+    mild_dry_switch:
+      name: Mild Dry
+    heat_8_15_switch:
+      name: Heat 8-15
+    current_power_consumption:
+      name: Power
+    compressor_action: true

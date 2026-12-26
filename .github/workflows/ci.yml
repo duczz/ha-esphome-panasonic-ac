@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"  # Weekly, to notice when a new ESPHome release breaks the component
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.test }} (ESPHome ${{ matrix.esphome }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        esphome: ["2026.4.0", "latest"]  # The minimum version from the README and the newest release
+        test: [test_config, test_cnt_retry, test_cnt_heat_8_15, test_cnt_entities, test_wlan_variants]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install "esphome${{ matrix.esphome != 'latest' && format('=={0}', matrix.esphome) || '' }}"
+      - run: python tests/${{ matrix.test }}.py
+
+  build:
+    name: ${{ matrix.config }} (ESPHome ${{ matrix.esphome }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        esphome: ["2026.4.0", "latest"]
+        config: [build_esp32c3_cnt, build_esp8266_wlan]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install "esphome${{ matrix.esphome != 'latest' && format('=={0}', matrix.esphome) || '' }}"
+      - run: esphome compile tests/${{ matrix.config }}.yaml
