@@ -19,6 +19,8 @@ static const int INIT_END_TIMEOUT = 10000;   // Time to wait for last handshake 
 static const int FIRST_POLL_TIMEOUT = 650;   // Time to wait before requesting the first poll
 static const int POLL_INTERVAL = 30000;      // The interval at which to poll the AC
 static const int RESPONSE_TIMEOUT = 600;     // The timeout after which we expect a response to our last command
+static const uint8_t MAX_RESENDS = 3;        // Resend an unanswered command this often once the handshake is done
+static const uint8_t MAX_POLL_RESENDS = 15;  // Same for a poll (about 10 s), after that the handshake is started over
 static const int INIT_FAIL_TIMEOUT = 30000;  // The timeout after which the handshake is started over
 
 enum class ACState {
@@ -43,6 +45,7 @@ class PanasonicACWLAN : public PanasonicAC {
 
   void setup() override;
   void loop() override;
+  void dump_config() override;
 
  protected:
   ACState state_ = ACState::Initializing;  // Stores the internal state of the AC, used during initialization
@@ -50,14 +53,19 @@ class PanasonicACWLAN : public PanasonicAC {
   uint8_t transmit_packet_count_ = 0;  // Counter used in packet (2nd byte) when we are sending packets
   uint8_t receive_packet_count_ = 0;   // Counter used in packet (2nd byte) when AC is sending us packets
 
-  const uint8_t *last_command_ = nullptr;  // Stores a pointer to the last command we executed
-  size_t last_command_length_ = 0;        // Stores the length of the last command we executed
+  std::vector<uint8_t> last_request_;  // Last packet we sent that the AC has to answer, resent as is
+  uint8_t resends_ = 0;                // Resends of last_request_ so far
+  bool previous_was_resent_ = false;   // Whether the packet before last_request_ was resent
+  uint8_t previous_counter_ = 0;       // Its counter
+  bool poll_now_ = false;              // Poll as soon as possible, the state we show may be wrong
 
   uint8_t set_queue_[16][2];     // Queue to store the key/value for the set commands
   uint8_t set_queue_index_ = 0;  // Stores the index of the next key/value set
 
+  void restart_handshake_();
   void handle_init_packets();
   void handle_received_packet();
+  bool is_repeated_answer_();
   void handle_handshake_packet();
 
   void handle_poll();
@@ -65,6 +73,7 @@ class PanasonicACWLAN : public PanasonicAC {
   void handle_packet();
 
   void send_set_command();
+  void handle_set_queue_();
   void send_command(const uint8_t *command, size_t commandLength, CommandType type = CommandType::Normal);
   void send_answer(const uint8_t *command, size_t commandLength);
   void send_packet(std::vector<uint8_t> packet, CommandType type = CommandType::Normal);

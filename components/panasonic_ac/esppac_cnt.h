@@ -13,6 +13,7 @@ static const uint8_t POLL_HEADER = 0x70;  // The header for the poll command
 
 static const int POLL_INTERVAL = 5000;  // The interval at which to poll the AC
 static const int CMD_INTERVAL = 250;    // The interval at which to send commands
+static const uint32_t OFFLINE_TIMEOUT = 30000;  // Warn if the AC did not answer for this long
 
 static const uint8_t DEFAULT_COMMAND_RETRIES = 5;  // Resend an unconfirmed command this many times
 static const uint32_t DEFAULT_COMMAND_CONFIRM_DELAY = 1000;  // Poll this long after a command to verify it
@@ -53,12 +54,12 @@ class PanasonicACCNT : public PanasonicAC {
 
   void setup() override;
   void loop() override;
+  void dump_config() override;
 
  protected:
   ACState state_ = ACState::Initializing;  // Stores the internal state of the AC, used during initialization
 
   climate::ClimateTraits traits() override;
-  uint8_t target_to_raw_(float target) const;
   void apply_heat_8_15_rules_(bool heat_8_15, bool was_heat_8_15, bool fan_requested);
 
   // uint8_t data[10];
@@ -86,6 +87,7 @@ class PanasonicACCNT : public PanasonicAC {
   void clear_pending_cmd_();
 
   void handle_poll();
+  void check_offline_();
   void handle_cmd();
 
   void set_data(bool set);

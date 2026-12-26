@@ -134,10 +134,11 @@ This software installation guide assumes some familiarity with ESPHome.
 * Pull this repository or copy the `ac.yaml.example` from the root folder
 * Rename the `ac.yaml.example` to `ac.yaml`
 * Uncomment the `type` field depending on which AC protocol you want to use
-* Adjust the `ac.yaml` to your needs
+* Add `wifi_ssid`, `wifi_password`, `wifi_password_fallback`, `api_encryption_key` and `ota_password` to your `secrets.yaml`
+* Adjust the `ac.yaml` to your needs. The UART has to stay at 9600 baud with even parity
 * Connect your ESP
-* Run `esphome ac.yaml run` and choose your serial port (or do this via the Home Assistant UI)
-* If you see the handshake messages being sent (DNSK-P11) or polling requests being sent (CZ-TACG1) in the log you are good to go
+* Run `esphome run ac.yaml` and choose your serial port (or do this via the Home Assistant UI)
+* If you see the handshake messages being sent (DNSK-P11) or polling requests being sent (CZ-TACG1) in the log you are good to go. This needs `logger: level: VERBOSE`, the example config uses `INFO`. For the configuration dump at startup `DEBUG` (the ESPHome default) is enough
 * Disconnect the ESP and continue with hardware installation
 
 ### Using as external component
@@ -170,17 +171,18 @@ Alternatively, add `refresh: always` to the `external_components` entry (on the 
 |--------|------|:------------:|-------------|
 | `type` | string | **required** | `cnt` (CZ-TACG1) or `wlan` (DNSK-P11) |
 | `name` | string | **required** | Entity name in Home Assistant |
-| `horizontal_swing_select` | Select | CNT + WLAN | Manual horizontal swing position (auto, left, left_center, center, right_center, right) |
-| `vertical_swing_select` | Select | CNT + WLAN | Manual vertical swing position (swing, auto, up, up_center, center, down_center, down) |
+| `horizontal_swing_select` | Select | CNT + WLAN | Manual horizontal swing position (auto, left, left_center, center, right_center, right). `auto` only with `type: cnt`, with `type: wlan` use the climate swing mode |
+| `vertical_swing_select` | Select | CNT + WLAN | Manual vertical swing position (swing, auto, up, up_center, center, down_center, down). `swing` and `auto` only with `type: cnt`, with `type: wlan` use the climate swing mode |
 | `outside_temperature` | Sensor | CNT + WLAN | Outside temperature as reported by the AC |
-| `inside_temperature` | Sensor | CNT + WLAN | Inside temperature from the AC's internal sensor, as standalone entity |
+| `inside_temperature` | Sensor | CNT + WLAN | Inside temperature from the AC's internal sensor, as standalone entity. Keeps reporting the AC's sensor when `current_temperature_sensor` is set |
 | `nanoex_switch` | Switch | CNT + WLAN | Toggle Panasonic nanoeX air purification. **nanoe-G is not supported** — the CN-CNT protocol does not expose it (see [nanoe-G note](#nanoe-g)) |
 | `eco_switch` | Switch | CNT only | Toggle energy-saving mode (simple power reduction) |
 | `econavi_switch` | Switch | CNT only | Toggle Econavi (sensor-based activity detection that auto-adjusts power) |
 | `mild_dry_switch` | Switch | CNT only | Toggle mild dry cooling (reduced dehumidification) |
 | `heat_8_15_switch` | Switch | CNT only | Toggle 8/15 °C heating (frost protection). The AC runs it as Heat + fan 5 + a setpoint below 16 °C. On: Heat, fan 5, 15 °C (keeps a setpoint already below 16 °C). Off: 16 °C, fan Automatic. Also lowers the thermostat minimum to 8 °C; a setpoint below 16 °C in Heat enters 8/15 (8–15 °C in half degrees, 15.5 °C becomes 15 °C), in other modes it is raised to 16 °C. While 8/15 is on, the fan runs at its maximum speed and is as loud as fan `5`, also when an automation enters 8/15 by setting e.g. 14 °C in Heat. Fan and preset changes are reverted (with a log line at `DEBUG`). With `current_temperature_offset` the setpoint shown in Home Assistant decides, so 16 °C never enters 8/15; the AC itself still only accepts 8–15 °C in 8/15 and at least 16 °C otherwise, so the shown setpoint can move to the nearest possible value. Only for units with 8/15 °C heating (check your remote or manual); on other units the AC likely stays at 16 °C while the entity shows the lower setpoint |
 | `current_power_consumption` | Sensor | CNT only | Estimated power consumption in watts |
-| `defrost_sensor` | Binary Sensor | CNT + WLAN | Reports `on` when the AC is in defrost mode |
+| `defrost_sensor` | Binary Sensor | CNT + WLAN | Reports `on` when the AC is in defrost mode. On `type: wlan` this is not confirmed on a real unit |
+| `connection_sensor` | Binary Sensor | CNT + WLAN | `on` while the AC answers. Turns `off` about 30 s (CNT) or up to 40 s (WLAN) after the AC stopped answering, the other entities keep their last state |
 | `current_temperature_offset` | int | CNT + WLAN | Fixed offset for inside temperature (-15 to +15) |
 | `outside_temperature_offset` | int | CNT + WLAN | Fixed offset for outside temperature (-15 to +15) |
 | `current_temperature_offset_number` | Number | CNT + WLAN | Exposes a slider to Home Assistant to dynamically change the inside temperature offset |
@@ -208,10 +210,10 @@ These are the exact values the component registers. Use these strings verbatim i
 |---|---|
 | **Modes** | `off`, `heat_cool`, `cool`, `heat`, `fan_only`, `dry` |
 | **Fan modes** (custom) | `Automatic`, `1`, `2`, `3`, `4`, `5` |
-| **Presets** (custom) | `Normal`, `Powerful`, `Quiet`, `Auto Comfort` |
+| **Presets** (custom) | `Normal`, `Powerful`, `Quiet`, `Auto Comfort` (CNT only) |
 | **Swing modes** | `off`, `both`, `vertical`, `horizontal` |
-| **Vertical swing select** | `swing`, `auto`, `up`, `up_center`, `center`, `down_center`, `down` |
-| **Horizontal swing select** | `auto`, `left`, `left_center`, `center`, `right_center`, `right` |
+| **Vertical swing select** | `swing`, `auto` (both CNT only), `up`, `up_center`, `center`, `down_center`, `down` |
+| **Horizontal swing select** | `auto` (CNT only), `left`, `left_center`, `center`, `right_center`, `right` |
 | **Target temperature** | 16 – 30 °C in steps of 0.5 °C. With `heat_8_15_switch`: 8 – 15 °C in Heat (8/15 °C heating, fan forced to `5`), 15.5 °C becomes 15 °C |
 
 Fan modes and presets are *custom* values, so in a lambda they come back as a `StringRef`:
@@ -221,9 +223,9 @@ auto fan_mode = id(my_ac).get_custom_fan_mode();
 if (!fan_mode.empty() && fan_mode == "Automatic") { /* ... */ }
 ```
 
-The two swing selects are separate entities from the climate `swing_mode`: the selects set a fixed louver position, while `swing_mode` reports `vertical` / `horizontal` / `both` whenever the corresponding select is on `auto`.
+The two swing selects are separate entities from the climate `swing_mode`: the selects set a fixed louver position, while `swing_mode` reports `vertical` / `horizontal` / `both` whenever the louvers swing. On `type: cnt` that is when the corresponding select is on `auto`, `type: wlan` has no such option.
 
-> **Update rate:** CZ-TACG1 (`type: cnt`) polls the AC every **5 seconds**, DNSK-P11 (`type: wlan`) every **30 seconds**. State changes made on the IR remote therefore show up noticeably faster on CNT. Commands you send are transmitted immediately on both. After a command, CNT polls again after `command_confirm_delay` to verify it.
+> **Update rate:** CZ-TACG1 (`type: cnt`) polls the AC every **5 seconds**, DNSK-P11 (`type: wlan`) every **30 seconds**. State changes made on the IR remote therefore show up noticeably faster on CNT. Commands you send are transmitted immediately on both, on WLAN after the AC answered the previous packet. After a command, CNT polls again after `command_confirm_delay` to verify it.
 
 ### Example configuration
 
@@ -292,13 +294,13 @@ Since the kWh value is derived from the estimated power reading, it inherits bot
 
 The AC's internal sensors may not reflect the actual room temperature. You can define a fixed offset for both inside and outside temperature. The offset is applied to both reported values and target temperature commands:
 - Reported temperature = AC reading + offset
-- Target sent to AC = user target - offset
+- Target sent to AC = user target - offset, limited to the 16 – 30 °C the AC accepts (8 – 15 °C while 8/15 °C heating is on). With an offset of `+3`, a target of 16 °C is sent as 16 °C and shown as 19 °C afterwards
 
 **You have two options for configuring offsets:**
 1. **Static (Fixed) Offset:** Use `current_temperature_offset: 2`. This bakes the offset into the firmware.
 2. **Dynamic (Slider) Offset:** Use `current_temperature_offset_number`. This creates a slider in Home Assistant to change the offset live, without recompiling.
 
-*Note: You do not need to use both. If you only want the slider, you can delete the static `current_temperature_offset` from your YAML. If you use both, the static value acts as the default boot value for the slider!*
+*Note: You do not need to use both. If you only want the slider, you can delete the static `current_temperature_offset` from your YAML. If you use both, the static value is used until the slider is moved for the first time. After that the slider keeps its last value, also over a reboot. On an ESP8266 this needs `esp8266: restore_from_flash: true` to also survive a power cut.*
 
 | Situation | Example | Offset |
 |-----------|---------|--------|
@@ -341,7 +343,7 @@ climate:
 A temperature sensor that never updates is usually being filtered, not stuck. Two independent filters can cause this:
 
 * **Unsupported by the unit** — the AC sends the placeholder `0x80` for a sensor it does not have. The value is skipped and `... temperature is not supported` is logged at `VERBOSE`. Not all models report an outside temperature.
-* **Implausible value** — anything above 100 °C after the offset is discarded with a `Received out of range ...` warning, so the entity keeps its last good value instead of publishing nonsense.
+* **Implausible value** — anything above 100 °C or below -60 °C after the offset is discarded with a `Received out of range ...` warning, so the entity keeps its last good value instead of publishing nonsense.
 
 If a temperature looks frozen, set `logger: level: VERBOSE` and check which of the two messages appears.
 

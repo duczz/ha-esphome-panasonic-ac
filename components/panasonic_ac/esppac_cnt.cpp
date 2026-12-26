@@ -196,7 +196,19 @@ static uint16_t determine_power_consumption(uint8_t byte_28, uint8_t byte_29, ui
 void PanasonicACCNT::setup() {
   PanasonicAC::setup();
 
+  // Poll right away instead of after POLL_INTERVAL, until the first answer the climate entity shows "off"
+  this->last_packet_sent_ = millis() - POLL_INTERVAL - 1;
+  this->last_packet_received_ = millis();
+
   ESP_LOGD(TAG, "Using CZ-TACG1 protocol via CN-CNT");
+}
+
+void PanasonicACCNT::dump_config() {
+  this->dump_common_config_(TAG);
+  ESP_LOGCONFIG(TAG, "  Protocol: CZ-TACG1 (CN-CNT)");
+  ESP_LOGCONFIG(TAG, "  Compressor action: %s", YESNO(this->compressor_action_));
+  ESP_LOGCONFIG(TAG, "  Command retries: %u", (unsigned) this->command_retries_);
+  ESP_LOGCONFIG(TAG, "  Command confirm delay: %u ms", (unsigned) this->command_confirm_delay_);
 }
 
 // Checks whether buf[offset..end] is one complete packet (header, length byte, zero checksum)
@@ -257,6 +269,11 @@ void PanasonicACCNT::loop() {
 
     this->waiting_for_response_ = false;
     this->last_packet_received_ = millis();  // Set the time at which we received our last packet
+    this->update_connection(true);
+    if (this->status_has_warning()) {
+      ESP_LOGI(TAG, "AC answers again");
+      this->status_clear_warning();
+    }
 
     handle_packet();
 
@@ -265,6 +282,17 @@ void PanasonicACCNT::loop() {
   expire_cmd_();
   handle_cmd();
   handle_poll();  // Handle sending poll packets
+  check_offline_();
+}
+
+void PanasonicACCNT::check_offline_() {
+  if (this->status_has_warning() || millis() - this->last_packet_received_ < OFFLINE_TIMEOUT)
+    return;
+
+  ESP_LOGW(TAG, "No answer from the AC for %u s, the shown state may be outdated",
+           (unsigned int) (OFFLINE_TIMEOUT / 1000));
+  this->update_connection(false);
+  this->status_set_warning();
 }
 
 /*
@@ -272,8 +300,10 @@ void PanasonicACCNT::loop() {
  */
 
 void PanasonicACCNT::control(const climate::ClimateCall &call) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   if (this->cmd.empty()) {
     ESP_LOGV(TAG, "Copying data to cmd");
@@ -312,7 +342,9 @@ void PanasonicACCNT::control(const climate::ClimateCall &call) {
 
   if (call.get_target_temperature().has_value()) {
     ESP_LOGV(TAG, "Requested target temp change to %.2f, %.2f including offset", *call.get_target_temperature(), *call.get_target_temperature() - this->current_temperature_offset_);
-    this->cmd[1] = this->target_to_raw_(*call.get_target_temperature());
+    // With the switch configured apply_heat_8_15_rules_() decides on the minimum
+    this->cmd[1] = this->target_to_raw_(*call.get_target_temperature(),
+                                        this->heat_8_15_switch_ != nullptr ? 0.0f : MIN_TEMPERATURE);
   }
 
   if (call.has_custom_fan_mode()) {
@@ -392,17 +424,12 @@ void PanasonicACCNT::control(const climate::ClimateCall &call) {
 
     if (low_target && !heat) {
       ESP_LOGD(TAG, "Setpoints below 16 °C are only supported in Heat, using 16 °C");
-      this->cmd[1] = this->target_to_raw_(MIN_TEMPERATURE);
+      this->cmd[1] = this->target_to_raw_(MIN_TEMPERATURE, 0.0f);
     }
 
     this->apply_heat_8_15_rules_(heat && (target.has_value() ? low_target : was_heat_8_15), was_heat_8_15,
                                  call.has_custom_fan_mode());
   }
-}
-
-// Clamped before the cast, with a large offset the result is negative
-uint8_t PanasonicACCNT::target_to_raw_(float target) const {
-  return std::max(0.0f, (target - this->current_temperature_offset_) / TEMPERATURE_STEP);
 }
 
 /*
@@ -443,8 +470,10 @@ void PanasonicACCNT::apply_heat_8_15_rules_(bool heat_8_15, bool was_heat_8_15, 
 }
 
 void PanasonicACCNT::on_heat_8_15_change(bool state) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   this->heat_8_15_state_ = state;
 
@@ -500,14 +529,12 @@ void PanasonicACCNT::set_data(bool set) {
     if (this->rx_buffer_.size() < 23) {
       ESP_LOGW(TAG, "Poll response too short for extended data");
     } else {
-      if (!this->has_valid_external_temperature_sensor()) {
-        if (this->rx_buffer_[18] != 0x80)
-          this->update_current_temperature((int8_t) this->rx_buffer_[18]);
-        else if (this->rx_buffer_[21] != 0x80)
-          this->update_current_temperature((int8_t) this->rx_buffer_[21]);
-        else {
-          ESP_LOGV(TAG, "Current temperature is not supported");
-        }
+      if (this->rx_buffer_[18] != 0x80)
+        this->update_current_temperature((int8_t) this->rx_buffer_[18]);
+      else if (this->rx_buffer_[21] != 0x80)
+        this->update_current_temperature((int8_t) this->rx_buffer_[21]);
+      else {
+        ESP_LOGV(TAG, "Current temperature is not supported");
       }
 
       if (this->outside_temperature_sensor_ != nullptr) {
@@ -792,8 +819,10 @@ void PanasonicACCNT::handle_packet() {
  */
 
 void PanasonicACCNT::on_vertical_swing_change(const StringRef &swing) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   ESP_LOGD(TAG, "Setting vertical swing position");
 
@@ -826,8 +855,10 @@ void PanasonicACCNT::on_vertical_swing_change(const StringRef &swing) {
 }
 
 void PanasonicACCNT::on_horizontal_swing_change(const StringRef &swing) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   ESP_LOGD(TAG, "Setting horizontal swing position");
 
@@ -858,8 +889,10 @@ void PanasonicACCNT::on_horizontal_swing_change(const StringRef &swing) {
 }
 
 void PanasonicACCNT::on_nanoex_change(bool state) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   if (this->cmd.empty()) {
     ESP_LOGV(TAG, "Copying data to cmd");
@@ -878,8 +911,10 @@ void PanasonicACCNT::on_nanoex_change(bool state) {
 }
 
 void PanasonicACCNT::on_eco_change(bool state) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   if (this->cmd.empty()) {
     ESP_LOGV(TAG, "Copying data to cmd");
@@ -898,8 +933,10 @@ void PanasonicACCNT::on_eco_change(bool state) {
 }
 
 void PanasonicACCNT::on_econavi_change(bool state) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   if (this->cmd.empty()) {
     ESP_LOGV(TAG, "Copying data to cmd");
@@ -918,8 +955,10 @@ void PanasonicACCNT::on_econavi_change(bool state) {
 }
 
 void PanasonicACCNT::on_mild_dry_change(bool state) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   if (this->cmd.empty()) {
     ESP_LOGV(TAG, "Copying data to cmd");

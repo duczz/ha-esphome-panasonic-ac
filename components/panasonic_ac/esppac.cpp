@@ -62,38 +62,51 @@ void PanasonicAC::read_data() {
   }
 }
 
-void PanasonicAC::update_outside_temperature(int8_t temperature) {
-  ESP_LOGV(TAG, "Received outside temperature %d", temperature);
-  temperature += this->outside_temperature_offset_;
+void PanasonicAC::update_outside_temperature(int8_t raw_temperature) {
+  ESP_LOGV(TAG, "Received outside temperature %d", raw_temperature);
+  const int temperature = raw_temperature + this->outside_temperature_offset_;
 
-  if (temperature > TEMPERATURE_THRESHOLD) {
+  if (temperature > TEMPERATURE_THRESHOLD || temperature < TEMPERATURE_MINIMUM) {
     ESP_LOGW(TAG, "Received out of range outside temperature: %d", temperature);
     return;
   }
 
-  if (this->outside_temperature_sensor_ != nullptr && this->outside_temperature_sensor_->state != temperature) {
+  // Publish every reading, filters from the YAML (throttle, median, ...) need the unchanged ones as well
+  if (this->outside_temperature_sensor_ != nullptr) {
     this->outside_temperature_sensor_->publish_state(
         temperature);  // Set current (outside) temperature; no temperature steps
     ESP_LOGV(TAG, "Outside temperature incl. offset: %d", temperature);
   }
 }
 
-void PanasonicAC::update_current_temperature(int8_t temperature) {
-  ESP_LOGV(TAG, "Received current temperature %d", temperature);
-  temperature += this->current_temperature_offset_;
+void PanasonicAC::update_current_temperature(int8_t raw_temperature) {
+  ESP_LOGV(TAG, "Received current temperature %d", raw_temperature);
+  const int temperature = raw_temperature + this->current_temperature_offset_;
 
-  if (temperature > TEMPERATURE_THRESHOLD) {
+  if (temperature > TEMPERATURE_THRESHOLD || temperature < TEMPERATURE_MINIMUM) {
     ESP_LOGW(TAG, "Received out of range inside temperature: %d", temperature);
     return;
   }
 
-  this->current_temperature = temperature;
+  if (!this->has_valid_external_temperature_sensor())
+    this->current_temperature = temperature;
 
-  if (this->inside_temperature_sensor_ != nullptr && this->inside_temperature_sensor_->state != temperature) {
+  // Always the AC's own sensor, also while the climate entity uses an external one
+  if (this->inside_temperature_sensor_ != nullptr)
     this->inside_temperature_sensor_->publish_state(temperature);
-  }
 
   ESP_LOGV(TAG, "Current temperature incl. offset: %d", temperature);
+}
+
+// Convert a setpoint from Home Assistant (incl. offset) to raw protocol units. Limited to what the AC accepts: with an
+// offset the result can be outside of that even if the requested setpoint is not.
+uint8_t PanasonicAC::target_to_raw_(float target, float min_temperature) const {
+  const float temperature = target - this->current_temperature_offset_;
+  const float limited = std::max(min_temperature, std::min<float>(temperature, MAX_TEMPERATURE));
+  if (limited != temperature) {
+    ESP_LOGD(TAG, "Setpoint %.1f °C without offset is out of range, using %.1f °C", temperature, limited);
+  }
+  return (uint8_t) std::lround(limited / TEMPERATURE_STEP);
 }
 
 void PanasonicAC::update_target_temperature(uint8_t raw_value) {
@@ -116,7 +129,9 @@ void PanasonicAC::update_swing_horizontal(const StringRef &swing) {
   if (this->horizontal_swing_select_ != nullptr) {
     this->horizontal_swing_state_ = this->horizontal_swing_select_->index_of(swing).value_or(~0UL);
 
-    if (this->horizontal_swing_state_ != this->horizontal_swing_select_->active_index().value_or(~0UL)) {
+    // A position without an option (eg. "unsupported") can not be published
+    if (this->horizontal_swing_select_->has_index(this->horizontal_swing_state_) &&
+        this->horizontal_swing_state_ != this->horizontal_swing_select_->active_index().value_or(~0UL)) {
       this->horizontal_swing_select_->publish_state(this->horizontal_swing_state_);  // Set current horizontal swing position
     }
   }
@@ -126,7 +141,9 @@ void PanasonicAC::update_swing_vertical(const StringRef &swing) {
   if (this->vertical_swing_select_ != nullptr) {
     this->vertical_swing_state_ = this->vertical_swing_select_->index_of(swing).value_or(~0UL);
 
-    if (this->vertical_swing_state_ != this->vertical_swing_select_->active_index().value_or(~0UL)) {
+    // A position without an option (eg. "unsupported") can not be published
+    if (this->vertical_swing_select_->has_index(this->vertical_swing_state_) &&
+        this->vertical_swing_state_ != this->vertical_swing_select_->active_index().value_or(~0UL)) {
       this->vertical_swing_select_->publish_state(this->vertical_swing_state_);  // Set current vertical swing position
     }
   }
@@ -220,7 +237,9 @@ climate::ClimateAction PanasonicAC::determine_action() {
 }
 
 void PanasonicAC::update_current_power_consumption(int16_t power) {
-  if (this->current_power_consumption_sensor_ != nullptr && this->current_power_consumption_sensor_->state != power) {
+  // Publish every reading, also an unchanged one: total_daily_energy integrates from one reading to the next, a skipped
+  // one makes it count the whole time since the last change with the new value.
+  if (this->current_power_consumption_sensor_ != nullptr) {
     this->current_power_consumption_sensor_->publish_state(
         power);  // Set current power consumption
   }
@@ -230,6 +249,31 @@ void PanasonicAC::update_defrost(bool defrost) {
   if (this->defrost_sensor_ != nullptr) {
     this->defrost_sensor_->publish_state(defrost);
   }
+}
+
+void PanasonicAC::update_connection(bool connected) {
+  if (this->connection_sensor_ != nullptr)
+    this->connection_sensor_->publish_state(connected);
+}
+
+void PanasonicAC::dump_common_config_(const char *tag) {
+  LOG_CLIMATE("", "Panasonic AC", this);
+  ESP_LOGCONFIG(tag, "  Version: %s", VERSION);
+  ESP_LOGCONFIG(tag, "  Current temperature offset: %d °C", this->current_temperature_offset_);
+  ESP_LOGCONFIG(tag, "  Outside temperature offset: %d °C", this->outside_temperature_offset_);
+  LOG_SENSOR("  ", "Inside temperature", this->inside_temperature_sensor_);
+  LOG_SENSOR("  ", "Outside temperature", this->outside_temperature_sensor_);
+  LOG_SENSOR("  ", "Current power consumption", this->current_power_consumption_sensor_);
+  LOG_SENSOR("  ", "External current temperature", this->current_temperature_sensor_);
+  LOG_BINARY_SENSOR("  ", "Defrost", this->defrost_sensor_);
+  LOG_BINARY_SENSOR("  ", "Connection", this->connection_sensor_);
+  LOG_SELECT("  ", "Horizontal swing", this->horizontal_swing_select_);
+  LOG_SELECT("  ", "Vertical swing", this->vertical_swing_select_);
+  LOG_SWITCH("  ", "nanoeX", this->nanoex_switch_);
+  LOG_SWITCH("  ", "Eco", this->eco_switch_);
+  LOG_SWITCH("  ", "Econavi", this->econavi_switch_);
+  LOG_SWITCH("  ", "Mild dry", this->mild_dry_switch_);
+  LOG_SWITCH("  ", "8/15 °C heating", this->heat_8_15_switch_);
 }
 
 /*
@@ -369,6 +413,10 @@ void PanasonicAC::set_inside_temperature_sensor(sensor::Sensor *inside_temperatu
 
 void PanasonicAC::set_defrost_sensor(binary_sensor::BinarySensor *defrost_sensor) {
   this->defrost_sensor_ = defrost_sensor;
+}
+
+void PanasonicAC::set_connection_sensor(binary_sensor::BinarySensor *connection_sensor) {
+  this->connection_sensor_ = connection_sensor;
 }
 
 void PanasonicAC::set_compressor_action(bool compressor_action) {

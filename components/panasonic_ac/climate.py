@@ -1,6 +1,9 @@
 from esphome.const import (
+    CONF_TYPE,
+    DEVICE_CLASS_CONNECTIVITY,
     DEVICE_CLASS_TEMPERATURE,
     DEVICE_CLASS_POWER,
+    ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     UNIT_CELSIUS,
     UNIT_WATT,
@@ -48,6 +51,7 @@ CONF_HEAT_8_15_SWITCH = "heat_8_15_switch"
 CONF_CURRENT_POWER_CONSUMPTION = "current_power_consumption"
 CONF_INSIDE_TEMPERATURE = "inside_temperature"
 CONF_DEFROST_SENSOR = "defrost_sensor"
+CONF_CONNECTION_SENSOR = "connection_sensor"
 CONF_COMPRESSOR_ACTION = "compressor_action"
 CONF_COMMAND_RETRIES = "command_retries"
 CONF_COMMAND_CONFIRM_DELAY = "command_confirm_delay"
@@ -58,7 +62,17 @@ HORIZONTAL_SWING_OPTIONS = ["auto", "left", "left_center", "center", "right_cent
 
 VERTICAL_SWING_OPTIONS = ["swing", "auto", "up", "up_center", "center", "down_center", "down"]
 
-SWITCH_SCHEMA = switch.switch_schema(PanasonicACSwitch).extend(cv.COMPONENT_SCHEMA)
+# CN-WLAN has no known position values for these, the climate swing mode does the same
+WLAN_UNSUPPORTED_SWING_OPTIONS = ["swing", "auto"]
+
+
+def swing_options(config, options):
+    if config[CONF_TYPE] == CONF_WLAN:
+        return [o for o in options if o not in WLAN_UNSUPPORTED_SWING_OPTIONS]
+    return options
+
+
+SWITCH_SCHEMA = switch.switch_schema(PanasonicACSwitch, block_inverted=True).extend(cv.COMPONENT_SCHEMA)
 
 SELECT_SCHEMA = select.select_schema(PanasonicACSelect)
 
@@ -80,6 +94,10 @@ PANASONIC_COMMON_SCHEMA = {
         state_class=STATE_CLASS_MEASUREMENT,
     ),
     cv.Optional(CONF_DEFROST_SENSOR): binary_sensor.binary_sensor_schema(),
+    cv.Optional(CONF_CONNECTION_SENSOR): binary_sensor.binary_sensor_schema(
+        device_class=DEVICE_CLASS_CONNECTIVITY,
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+    ),
     cv.Optional(CONF_NANOEX_SWITCH): SWITCH_SCHEMA,
     cv.Optional(CONF_OUTSIDE_TEMPERATURE_OFFSET): cv.int_range(min=-15, max=15),
     cv.Optional(CONF_CURRENT_TEMPERATURE_OFFSET): cv.int_range(min=-15, max=15),
@@ -115,6 +133,12 @@ CONFIG_SCHEMA = cv.typed_schema(
 )
 
 
+# Both protocols only work with 9600 baud 8E1, with anything else the AC never answers
+FINAL_VALIDATE_SCHEMA = uart.final_validate_device_schema(
+    "panasonic_ac", baud_rate=9600, data_bits=8, parity="EVEN", stop_bits=1
+)
+
+
 async def to_code(config):
     var = await climate.new_climate(config)
     await cg.register_component(var, config)
@@ -122,13 +146,13 @@ async def to_code(config):
 
     if CONF_HORIZONTAL_SWING_SELECT in config:
         conf = config[CONF_HORIZONTAL_SWING_SELECT]
-        swing_select = await select.new_select(conf, options=HORIZONTAL_SWING_OPTIONS)
+        swing_select = await select.new_select(conf, options=swing_options(config, HORIZONTAL_SWING_OPTIONS))
         await cg.register_component(swing_select, conf)
         cg.add(var.set_horizontal_swing_select(swing_select))
 
     if CONF_VERTICAL_SWING_SELECT in config:
         conf = config[CONF_VERTICAL_SWING_SELECT]
-        swing_select = await select.new_select(conf, options=VERTICAL_SWING_OPTIONS)
+        swing_select = await select.new_select(conf, options=swing_options(config, VERTICAL_SWING_OPTIONS))
         await cg.register_component(swing_select, conf)
         cg.add(var.set_vertical_swing_select(swing_select))
 
@@ -143,6 +167,10 @@ async def to_code(config):
     if CONF_DEFROST_SENSOR in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_DEFROST_SENSOR])
         cg.add(var.set_defrost_sensor(sens))
+
+    if CONF_CONNECTION_SENSOR in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_CONNECTION_SENSOR])
+        cg.add(var.set_connection_sensor(sens))
 
     if CONF_OUTSIDE_TEMPERATURE_OFFSET in config:
         cg.add(var.set_outside_temperature_offset(config[CONF_OUTSIDE_TEMPERATURE_OFFSET]))

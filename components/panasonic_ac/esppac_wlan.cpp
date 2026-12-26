@@ -27,6 +27,11 @@ void PanasonicACWLAN::setup() {
   ESP_LOGD(TAG, "Using DNSK-P11 protocol via CN-WLAN");
 }
 
+void PanasonicACWLAN::dump_config() {
+  this->dump_common_config_(TAG);
+  ESP_LOGCONFIG(TAG, "  Protocol: DNSK-P11 (CN-WLAN)");
+}
+
 void PanasonicACWLAN::loop() {
   if (this->state_ != ACState::Ready) {
     handle_init_packets();  // Handle initialization packets separate from normal packets
@@ -36,12 +41,7 @@ void PanasonicACWLAN::loop() {
       // while when the ESP restarted in the middle of a session.
       ESP_LOGW(TAG, "Handshake did not finish, starting over");
       this->status_set_warning();
-      this->state_ = ACState::Initializing;
-      this->init_time_ = millis();  // The next handshake starts after INIT_TIMEOUT
-      this->transmit_packet_count_ = 0;
-      this->receive_packet_count_ = 0;
-      this->waiting_for_response_ = false;
-      this->rx_buffer_.clear();
+      restart_handshake_();
       return;
     }
   }
@@ -68,7 +68,35 @@ void PanasonicACWLAN::loop() {
 
   handle_resend();  // Handle packets that need to be resent
 
+  handle_set_queue_();  // Send changes that had to wait for the answer to the previous packet
+
   handle_poll();  // Handle sending poll packets
+}
+
+void PanasonicACWLAN::restart_handshake_() {
+  if (this->set_queue_index_ > 0) {
+    ESP_LOGW(TAG, "Dropping a command that was not sent yet");
+  }
+  this->update_connection(false);
+  this->state_ = ACState::Initializing;
+  this->init_time_ = millis();  // The next handshake starts after INIT_TIMEOUT
+  this->transmit_packet_count_ = 0;
+  this->receive_packet_count_ = 0;
+  this->waiting_for_response_ = false;
+  this->poll_now_ = false;
+  this->set_queue_index_ = 0;
+  this->rx_buffer_.clear();
+}
+
+// Answers have the highest bit of the second type byte set, packets the AC starts (reports, pings) do not
+static bool is_answer(const std::vector<uint8_t> &packet) { return (packet[3] & 0x80) != 0; }
+
+// An AC that needs longer than RESPONSE_TIMEOUT answers a packet we resent more than once, the later answers can arrive
+// when we already wait for the answer to the next packet. Only the counter of the resent packet is excluded instead of
+// requiring ours, so a unit that does not return our counter keeps working.
+bool PanasonicACWLAN::is_repeated_answer_() {
+  return this->previous_was_resent_ && this->rx_buffer_[1] == this->previous_counter_ &&
+         this->rx_buffer_[1] != this->last_request_[1];
 }
 
 void PanasonicACWLAN::handle_received_packet() {
@@ -84,8 +112,12 @@ void PanasonicACWLAN::handle_received_packet() {
   if (!verify_packet())  // Verify length, header, counter and checksum
     return;
 
-  this->waiting_for_response_ =
-      false;  // Set that we are not waiting for a response anymore since we received a valid one
+  // We got our response. Once ready only the answer to our packet counts: a report, a ping or a second answer to an
+  // older packet does not mean that the AC received this one. 08 is answered with 88, 09 with 89 or C9.
+  if (this->state_ != ACState::Ready ||
+      (is_answer(this->rx_buffer_) && (this->rx_buffer_[3] & 0x3F) == (this->last_request_[3] & 0x3F) &&
+       !is_repeated_answer_()))
+    this->waiting_for_response_ = false;
   this->last_packet_received_ = millis();  // Set the time at which we received our last packet
 
   if (this->state_ == ACState::Ready || this->state_ == ACState::FirstPoll ||
@@ -105,8 +137,10 @@ void PanasonicACWLAN::handle_received_packet() {
  */
 
 void PanasonicACWLAN::control(const climate::ClimateCall &call) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   if (call.get_mode().has_value()) {
     ESP_LOGV(TAG, "Requested mode change");
@@ -142,12 +176,13 @@ void PanasonicACWLAN::control(const climate::ClimateCall &call) {
 
     this->mode =
         *call.get_mode();   // Set mode manually since we won't receive a report from the AC if its the same mode again
+    this->action = determine_action();
     this->publish_state();  // Send this state, will get updated once next poll is executed
   }
 
   if (call.get_target_temperature().has_value()) {
     ESP_LOGV(TAG, "Requested target temp change to %.2f, %.2f including offset", *call.get_target_temperature(), *call.get_target_temperature() - this->current_temperature_offset_);
-    set_value(0x31, (*call.get_target_temperature() - this->current_temperature_offset_) * 2);
+    set_value(0x31, this->target_to_raw_(*call.get_target_temperature()));
   }
 
   if (call.has_custom_fan_mode()) {
@@ -227,10 +262,7 @@ void PanasonicACWLAN::control(const climate::ClimateCall &call) {
     }
   }
 
-  if (this->set_queue_index_ > 0)  // Only send packet if any changes need to be made
-  {
-    send_set_command();
-  }
+  send_set_command();
 }
 
 /*
@@ -238,8 +270,12 @@ void PanasonicACWLAN::control(const climate::ClimateCall &call) {
  */
 
 void PanasonicACWLAN::handle_poll() {
-  if (this->state_ == ACState::Ready && millis() - this->last_packet_sent_ > POLL_INTERVAL) {
+  if (this->state_ != ACState::Ready || this->waiting_for_response_)
+    return;
+
+  if (this->poll_now_ || millis() - this->last_packet_sent_ > POLL_INTERVAL) {
     ESP_LOGV(TAG, "Polling AC");
+    this->poll_now_ = false;
     send_command(CMD_POLL, sizeof(CMD_POLL));
   }
 }
@@ -290,6 +326,10 @@ bool PanasonicACWLAN::verify_packet() {
     if (this->state_ == ACState::Initializing) {
       ESP_LOGI(TAG, "Received sync packet, triggering initialization");
       this->init_time_ -= INIT_TIMEOUT;  // Set init time back to trigger a initialization now
+    } else if (this->state_ == ACState::Ready) {
+      // The AC may have restarted. If it did it does not answer the poll and the handshake is started over.
+      ESP_LOGD(TAG, "Received sync packet, checking the connection");
+      this->poll_now_ = true;
     } else {
       // Moving init_time_ here would only bring INIT_FAIL_TIMEOUT closer
       ESP_LOGD(TAG, "Received sync packet");
@@ -305,26 +345,6 @@ bool PanasonicACWLAN::verify_packet() {
     return false;
   }
 
-  if (this->state_ == ACState::Ready && this->waiting_for_response_)  // If we were waiting for a response, check if the
-                                                                      // tx packet counter matches (if we are ready)
-  {
-    if (this->rx_buffer_[1] != this->transmit_packet_count_ - 1 &&
-        this->rx_buffer_[1] != 0xFE)  // Check transmit packet counter
-    {
-      ESP_LOGW(TAG, "Correcting shifted tx counter");
-      this->receive_packet_count_ = this->rx_buffer_[1];
-    }
-  } else if (this->state_ == ACState::Ready)  // If we were not waiting for a response, check if the rx packet counter
-                                              // matches (if we are ready)
-  {
-    if (this->rx_buffer_[1] != this->receive_packet_count_)  // Check receive packet counter
-    {
-      // Normal after a packet we did not answer, answers carry the counter of the packet they answer anyway
-      ESP_LOGD(TAG, "Correcting shifted rx counter");
-      this->receive_packet_count_ = this->rx_buffer_[1];
-    }
-  }
-
   uint8_t checksum = 0;  // Set checksum to first byte
 
   for (uint8_t i : this->rx_buffer_)  // Add all bytes together
@@ -336,6 +356,14 @@ bool PanasonicACWLAN::verify_packet() {
 
     this->rx_buffer_.clear();  // Reset buffer
     return false;
+  }
+
+  // Check the counter of packets the AC started, answers carry the counter of our packet
+  if (this->state_ == ACState::Ready && !is_answer(this->rx_buffer_) &&
+      this->rx_buffer_[1] != this->receive_packet_count_) {
+    // Normal after a packet we did not answer, answers carry the counter of the packet they answer anyway
+    ESP_LOGD(TAG, "Correcting shifted rx counter");
+    this->receive_packet_count_ = this->rx_buffer_[1];
   }
 
   return true;
@@ -527,9 +555,7 @@ void PanasonicACWLAN::handle_packet() {
     }
 
     update_target_temperature((int8_t) this->rx_buffer_[22]);
-    if (!this->has_valid_external_temperature_sensor()) {
-      update_current_temperature((int8_t) this->rx_buffer_[62]);
-    }
+    update_current_temperature((int8_t) this->rx_buffer_[62]);
     if (this->rx_buffer_[66] == 0x7E) {
       ESP_LOGV(TAG, "Outside temperature not available");  // Sent by CS-Z35ZKEW while it is off
     } else {
@@ -551,8 +577,7 @@ void PanasonicACWLAN::handle_packet() {
 
     this->swing_mode = determine_swing(this->rx_buffer_[30]);
 
-    // climate::ClimateAction action = determine_action(); // Determine the current action of the AC
-    // this->action = action;
+    this->action = determine_action();  // Determine the current action of the AC
 
     this->publish_state();
   } else if (is_type(this->rx_buffer_, 0x88))  // Command ack
@@ -561,6 +586,7 @@ void PanasonicACWLAN::handle_packet() {
     // with 0x03, and does not apply or report it.
     if (this->rx_buffer_.size() > 7 && this->rx_buffer_[6] != 0x00) {
       ESP_LOGW(TAG, "AC did not accept the command (status %02X)", this->rx_buffer_[6]);
+      this->poll_now_ = true;  // We already show the requested state, get the real one
     } else {
       ESP_LOGV(TAG, "Received command ack");
     }
@@ -577,6 +603,9 @@ void PanasonicACWLAN::handle_packet() {
     // Each field is [0x00 or 0x02] [key] [length] [value], the first key follows the header, packet length and pair
     // counter. Most values are 1 byte long, some are longer (0x86 has 46 bytes on CS-Z35ZKEW).
     int currentIndex = 12;
+    bool power_on = false;
+    bool power_off = false;
+    bool has_mode = false;
     for (int i = 0; i < this->rx_buffer_[10]; i++, currentIndex += 3 + this->rx_buffer_[currentIndex + 1]) {
       if (currentIndex + 2 >= (int) this->rx_buffer_.size()) {
         ESP_LOGW(TAG, "Report pair %d out of bounds", i);
@@ -588,11 +617,11 @@ void PanasonicACWLAN::handle_packet() {
           switch (this->rx_buffer_[currentIndex + 2]) {
             case 0x30:  // Power mode on
               ESP_LOGV(TAG, "Received power mode on");
-              // Ignore power on and let mode be set by other report
+              power_on = true;  // The mode is a field of its own
               break;
             case 0x31:  // Power mode off
               ESP_LOGV(TAG, "Received power mode off");
-              this->mode = climate::CLIMATE_MODE_OFF;
+              power_off = true;
               break;
             default:
               ESP_LOGW(TAG, "Received unknown power mode");
@@ -601,6 +630,7 @@ void PanasonicACWLAN::handle_packet() {
           break;
         case 0xB0:  // Mode
           this->mode = determine_mode(this->rx_buffer_[currentIndex + 2]);
+          has_mode = true;
           break;
         case 0x31:  // Target temperature
           ESP_LOGV(TAG, "Received target temperature");
@@ -652,6 +682,12 @@ void PanasonicACWLAN::handle_packet() {
       }
     }
 
+    if (power_off) {
+      this->mode = climate::CLIMATE_MODE_OFF;  // Wins over a mode in the same report, in any order
+    } else if (power_on && !has_mode && this->mode == climate::CLIMATE_MODE_OFF) {
+      this->poll_now_ = true;  // Turned on, but the report does not say in which mode
+    }
+
     climate::ClimateAction action = determine_action();  // Determine the current action of the AC
     this->action = action;
 
@@ -660,6 +696,7 @@ void PanasonicACWLAN::handle_packet() {
   {
     ESP_LOGI(TAG, "Panasonic AC component v%s initialized", VERSION);
     this->state_ = ACState::Ready;
+    this->update_connection(true);
     this->status_clear_warning();
   } else {
     ESP_LOGW(TAG, "Received unknown packet");
@@ -738,7 +775,16 @@ void PanasonicACWLAN::handle_handshake_packet() {
  * Packet sending
  */
 
+void PanasonicACWLAN::handle_set_queue_() {
+  if (this->state_ == ACState::Ready)
+    send_set_command();
+}
+
+// Sends the queued changes, or leaves them in the queue until the AC answered the previous packet
 void PanasonicACWLAN::send_set_command() {
+  if (this->set_queue_index_ == 0 || this->waiting_for_response_)
+    return;
+
   // Size of packet is 3 * 4 (for the header, packet size, and key value pair counter)
   // setQueueIndex * 4 for the individual key value pairs
   int packetLength = (3 * 4) + (this->set_queue_index_ * 4);
@@ -782,9 +828,6 @@ void PanasonicACWLAN::send_command(const uint8_t *command, size_t commandLength,
     packet[i + 2] = command[i];  // Add to packet
   }
 
-  this->last_command_ = command;               // Store the last command we sent
-  this->last_command_length_ = commandLength;  // Store the length of the last command we sent
-
   send_packet(packet, type);  // Actually send the constructed packet
 }
 
@@ -805,9 +848,6 @@ void PanasonicACWLAN::send_packet(std::vector<uint8_t> packet, CommandType type)
 
   if (type == CommandType::Response)
     packetCount = this->receive_packet_count_;  // Set the packet counter to the rx counter
-  else if (type == CommandType::Resend)
-    packetCount = this->transmit_packet_count_ -
-                  1;  // Set the packet counter to the tx counter -1 (we are sending the same packet again)
 
   packet[1] = packetCount;  // Write to packet
 
@@ -821,7 +861,7 @@ void PanasonicACWLAN::send_packet(std::vector<uint8_t> packet, CommandType type)
 
   this->last_packet_sent_ = millis();  // Save the time when we sent the last packet
 
-  if (type == CommandType::Normal)  // Do not increase tx counter if this was a response or if this was a resent packet
+  if (type == CommandType::Normal)  // Do not increase tx counter if this was a response
   {
     if (this->transmit_packet_count_ == 0xFE)
       this->transmit_packet_count_ = 0x01;  // Special case, roll over transmit counter after 0xFE
@@ -834,8 +874,15 @@ void PanasonicACWLAN::send_packet(std::vector<uint8_t> packet, CommandType type)
       this->receive_packet_count_++;  // Increase rx counter if this was a response
   }
 
-  if (type != CommandType::Response)     // Don't wait for a response for responses
+  if (type != CommandType::Response) {   // Don't wait for a response for responses
     this->waiting_for_response_ = true;  // Mark that we are waiting for a response
+    if (!this->last_request_.empty()) {
+      this->previous_was_resent_ = this->resends_ > 0;
+      this->previous_counter_ = this->last_request_[1];
+    }
+    this->last_request_ = packet;  // Keep it, it is resent if the AC does not answer
+    this->resends_ = 0;
+  }
 
   write_array(packet);       // Write to UART
   log_packet(packet, true);  // Write to log
@@ -845,16 +892,44 @@ void PanasonicACWLAN::send_packet(std::vector<uint8_t> packet, CommandType type)
  * Helpers
  */
 void PanasonicACWLAN::handle_resend() {
-  if (this->waiting_for_response_ && this->last_command_ != nullptr &&
-      millis() - this->last_packet_sent_ > RESPONSE_TIMEOUT &&
-      this->rx_buffer_.empty())  // Check if AC failed to respond in time and resend packet, if nothing was received yet
-  {
-    ESP_LOGD(TAG, "Resending previous packet");
-    send_command(this->last_command_, this->last_command_length_, CommandType::Resend);
+  // Check if AC failed to respond in time, if nothing was received yet
+  if (!this->waiting_for_response_ || millis() - this->last_packet_sent_ <= RESPONSE_TIMEOUT ||
+      !this->rx_buffer_.empty())
+    return;
+
+  // During the handshake INIT_FAIL_TIMEOUT ends the resends
+  const bool is_poll = this->last_request_[2] == CMD_POLL[0] && this->last_request_[3] == CMD_POLL[1];
+  if (this->state_ == ACState::Ready && this->resends_ >= (is_poll ? MAX_POLL_RESENDS : MAX_RESENDS)) {
+    this->waiting_for_response_ = false;
+
+    if (is_poll) {
+      ESP_LOGW(TAG, "AC does not answer anymore, starting the handshake over");
+      this->status_set_warning();
+      restart_handshake_();
+      this->init_time_ -= INIT_TIMEOUT;  // Start now, not after a pause
+    } else {
+      ESP_LOGW(TAG, "AC did not answer the command after %u resends, giving up", this->resends_);
+      this->poll_now_ = true;  // Get the real state, or find out that the connection is gone
+    }
+    return;
   }
+
+  ESP_LOGD(TAG, "Resending previous packet");
+  this->resends_++;
+  this->last_packet_sent_ = millis();
+  write_array(this->last_request_);  // Same counter, it is the same packet
+  log_packet(this->last_request_, true);
 }
 
 void PanasonicACWLAN::set_value(uint8_t key, uint8_t value) {
+  // A newer value replaces one that is still waiting to be sent
+  for (uint8_t i = 0; i < this->set_queue_index_; i++) {
+    if (this->set_queue_[i][0] == key) {
+      this->set_queue_[i][1] = value;
+      return;
+    }
+  }
+
   if (this->set_queue_index_ >= 15) {
     ESP_LOGE(TAG, "Set queue overflow");
     this->set_queue_index_ = 0;
@@ -871,8 +946,10 @@ void PanasonicACWLAN::set_value(uint8_t key, uint8_t value) {
  */
 
 void PanasonicACWLAN::on_vertical_swing_change(const StringRef& swing) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   ESP_LOGD(TAG, "Setting vertical swing position");
 
@@ -894,8 +971,10 @@ void PanasonicACWLAN::on_vertical_swing_change(const StringRef& swing) {
 }
 
 void PanasonicACWLAN::on_horizontal_swing_change(const StringRef &swing) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   ESP_LOGD(TAG, "Setting horizontal swing position");
 
@@ -917,8 +996,10 @@ void PanasonicACWLAN::on_horizontal_swing_change(const StringRef &swing) {
 }
 
 void PanasonicACWLAN::on_nanoex_change(bool state) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   this->nanoex_state_ = state;  // Remember the request, so reverting it before the AC reports it is not ignored
 
@@ -934,8 +1015,10 @@ void PanasonicACWLAN::on_nanoex_change(bool state) {
 }
 
 void PanasonicACWLAN::on_eco_change(bool state) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   return;
 
@@ -953,8 +1036,10 @@ void PanasonicACWLAN::on_eco_change(bool state) {
 }
 
 void PanasonicACWLAN::on_econavi_change(bool state) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   return;
 
@@ -972,8 +1057,10 @@ void PanasonicACWLAN::on_econavi_change(bool state) {
 }
 
 void PanasonicACWLAN::on_mild_dry_change(bool state) {
-  if (this->state_ != ACState::Ready)
+  if (this->state_ != ACState::Ready) {
+    ESP_LOGW(TAG, "Not connected to the AC yet, ignoring the command");
     return;
+  }
 
   return;
 

@@ -1,5 +1,51 @@
 # Changelog
 
+## [2.6.7] – 2026-12-26
+
+**Please read before updating (breaking changes):**
+
+- Only `type: wlan`: the options `auto` and `swing` are gone from the swing selects, they never did anything there. The positions of the remaining options move, so check automations that select by index. Nothing changes for `type: cnt`.
+- The temperature and power sensors publish on every poll (CN-CNT: 5 s, CN-WLAN: 30 s), not only on a change. `on_value` automations in the ESPHome YAML run that often as well.
+- `inverted` is no longer accepted for the switches of this component.
+- The UART has to be set to `baud_rate: 9600` and `parity: EVEN` (data and stop bits stay at their defaults 8 and 1), anything else is rejected when compiling. Both protocols use these settings.
+- The offset sliders keep their value over a reboot. Before, they went back to the value from the YAML.
+
+### ✨ New Features
+
+- **`connection_sensor`** — Optional binary sensor that shows whether the AC still answers. Before, the entities just kept their last state.
+- **Offset Sliders Are Stored** — `current_temperature_offset_number` and `outside_temperature_offset_number` keep their value over a reboot. The static offset from the YAML is used until the slider is moved for the first time. On an ESP8266 this needs `esp8266: restore_from_flash: true` to also survive a power cut.
+- **UART Settings Are Checked** — A wrong baud rate or parity is reported when compiling.
+- **Configuration in the Log** — The version, offsets and configured entities are logged at startup and when a log client connects. This needs `logger: level: DEBUG`, the ESPHome default, with `INFO` it is left out. Please include this in issues.
+
+### 🐛 Bug Fixes
+
+- **CN-CNT: Wrong kWh Values From `total_daily_energy`** — `current_power_consumption` was only published when it changed. `total_daily_energy` counts the time since the last reading with the new value, so hours at a constant 32 W were missing or counted with the power of the next cycle. Measured on a real unit over 71 hours: 3.77 kWh instead of 2.58 kWh. Every poll is published now. **Affected:** everyone using the kWh recipe from the README. Values already recorded are not corrected.
+- **Setpoint Outside 16–30 °C With an Offset** — The offset was applied without checking the result. With `+3`, a target of 16 °C was sent as 13 °C, which together with Heat and fan `5` starts 8/15 °C heating on units that have it, with `-5` a target of 30 °C was sent as 35 °C. The value sent to the AC is limited now, the shown target moves to what the AC really uses. 8/15 °C heating with `heat_8_15_switch` works as before. **Affected:** setups with `current_temperature_offset`.
+- **Setpoint Rounded Down** — Setpoints that are not a multiple of 0.5 °C were cut off instead of rounded, e.g. 73 °F became 22.5 °C instead of 23 °C. **Affected:** mainly Home Assistant setups in °F.
+- **CN-CNT: `inside_temperature` Without Values** — The sensor got no values while an external `current_temperature_sensor` was in use.
+- **Temperature Filters Swallowed Updates** — A new reading was compared with the filtered value, so it was dropped if both happened to be equal. Every poll is published now, the filters decide.
+- **Implausible Temperatures** — The offset could overflow, a placeholder of 126 °C with an offset of `+5` was shown as -125 °C. Values below -60 °C are now discarded as well.
+- **CN-CNT: State After a Reboot** — The first poll is sent right after boot instead of 5 s later, so the climate entity shows `off` for a shorter time.
+- **CN-CNT: Errors for Units Without a Swing Position** — `Invalid index` is no longer logged on every poll after a swing select was used on a unit that does not report a position.
+- **CN-WLAN: Lost Commands** — A command the AC did not answer was never sent again. The previous packet was repeated instead, in some cases every 0.6 s and without polling until the AC sent something. The command itself is now resent up to 3 times, after that the real state is polled. Changes made while an answer is outstanding are sent together afterwards.
+- **CN-WLAN: AC Lost the Connection** — When the AC restarted while the ESP kept running, the component polled forever without an answer. It now starts the handshake again when a poll is not answered for about 10 s. A sync packet triggers such a poll right away.
+- **CN-WLAN: Action After Boot** — The climate action stayed `off` until the AC sent its first report, also while it was running.
+- **CN-WLAN: Rejected Commands** — After a command the AC did not accept, the real state is polled at once instead of showing the requested one for up to 30 s.
+- **CN-WLAN: Power in Reports** — A report with "off" and a mode was shown as on, depending on the order. A report with only "on" now triggers a poll, it does not contain the mode.
+
+### 🔧 Changes
+
+- **Only `type: wlan`: `auto` and `swing` Removed From the Swing Selects** — **Nothing changes for `type: cnt`, both options keep working there.** On CN-WLAN they never moved the louvers: the component has no value for them and sent an empty command, while the select showed `auto`. To let the louvers swing on CN-WLAN, use the swing mode of the climate entity (`vertical`, `horizontal`, `both`). Automations that select `auto` or `swing` on a CN-WLAN unit need to be changed.
+- **`inverted` Is Not Accepted for the Switches** — It made a switch toggle endlessly.
+- **Log Messages** — Commands before the connection to the AC is ready are logged as ignored. On CN-CNT a warning is logged, and the component shows a warning state, when the AC does not answer for 30 s.
+
+### 📖 Documentation and Tests
+
+- **Example Config** — `ac.yaml.example` uses an API encryption key and an OTA password now. The template selects for mode, fan and preset are gone, the climate entity already offers all of them.
+- **CI** — The tests and builds for ESP32-C3 and ESP8266 run on GitHub for every change, and weekly against the newest ESPHome release.
+
+The protocol changes were checked against a simulated AC (`tests/`), not yet on real hardware.
+
 ## [2.6.6] – 2026-12-16
 
 8/15 °C frost protection heating for CN-CNT, and support for CN-WLAN units that answer the DNSK-P11 protocol differently (first confirmed: CS-Z35ZKEW). **CN-WLAN:** set commands now send the 16-bit form `02 xx` for keys below `0x80` (target temperature, nanoeX, presets). This matches the poll command and was verified on a CS-Z35ZKEW, but not yet on a unit that worked with the old form. If target temperature, nanoeX or presets stop working on your CN-WLAN unit, please open an issue with a `VERBOSE` log.

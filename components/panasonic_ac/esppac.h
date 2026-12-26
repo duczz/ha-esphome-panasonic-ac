@@ -13,7 +13,7 @@ namespace esphome {
 
 namespace panasonic_ac {
 
-static const char *const VERSION = "2.6.6";
+static const char *const VERSION = "2.6.7";
 
 static const size_t MAX_RX_BUFFER_SIZE = 1024;  // Maximum receive buffer size to prevent OOM from UART noise.
                                                // Some WLAN units answer the handshake with ~300 bytes.
@@ -25,8 +25,9 @@ static const float TEMPERATURE_STEP = 0.5;     // Steps the temperature can be s
 static const float TEMPERATURE_TOLERANCE = 2;  // The tolerance to allow when checking the climate state
 static const uint8_t TEMPERATURE_THRESHOLD =
     100;  // Maximum temperature the AC can report before considering the temperature as invalid
+static const int8_t TEMPERATURE_MINIMUM = -60;  // Same for the minimum, eg. 0x80 (-128) is a placeholder
 
-enum class CommandType { Normal, Response, Resend };
+enum class CommandType { Normal, Response };
 
 enum class ACType {
   DNSKP11,  // New module (via CN-WLAN)
@@ -47,6 +48,7 @@ class PanasonicAC : public Component, public uart::UARTDevice, public climate::C
   void set_current_power_consumption_sensor(sensor::Sensor *current_power_consumption_sensor);
   void set_inside_temperature_sensor(sensor::Sensor *inside_temperature_sensor);
   void set_defrost_sensor(binary_sensor::BinarySensor *defrost_sensor);
+  void set_connection_sensor(binary_sensor::BinarySensor *connection_sensor);
 
   void set_current_temperature_offset_number(number::Number *current_temperature_offset_number);
   void set_outside_temperature_offset_number(number::Number *outside_temperature_offset_number);
@@ -71,6 +73,7 @@ class PanasonicAC : public Component, public uart::UARTDevice, public climate::C
   sensor::Sensor *current_power_consumption_sensor_ = nullptr;  // Sensor to store current power consumption from queries
   sensor::Sensor *inside_temperature_sensor_ = nullptr;
   binary_sensor::BinarySensor *defrost_sensor_ = nullptr;
+  binary_sensor::BinarySensor *connection_sensor_ = nullptr;  // On while the AC answers
   number::Number *current_temperature_offset_number_ = nullptr;
   number::Number *outside_temperature_offset_number_ = nullptr;
 
@@ -104,7 +107,7 @@ class PanasonicAC : public Component, public uart::UARTDevice, public climate::C
   void read_data();
 
   void update_outside_temperature(int8_t temperature);
-  void update_current_temperature(int8_t temperature);
+  void update_current_temperature(int8_t temperature);  // Temperature reported by the AC
   void update_target_temperature(uint8_t raw_value);
   void update_swing_horizontal(const StringRef &swing);
   void update_swing_vertical(const StringRef &swing);
@@ -115,7 +118,10 @@ class PanasonicAC : public Component, public uart::UARTDevice, public climate::C
   void update_heat_8_15(bool heat_8_15);
   void update_current_power_consumption(int16_t power);
   void update_defrost(bool defrost);
+  void update_connection(bool connected);
+  void dump_common_config_(const char *tag);
   bool has_valid_external_temperature_sensor() const;
+  uint8_t target_to_raw_(float target, float min_temperature = MIN_TEMPERATURE) const;
 
   virtual void on_horizontal_swing_change(const StringRef &swing) = 0;
   virtual void on_vertical_swing_change(const StringRef &swing) = 0;
